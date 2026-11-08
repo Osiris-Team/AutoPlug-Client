@@ -829,6 +829,12 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
                     + "\n" + worldMetadata(world) + "\n" + world.directory);
             description.setToolTipText(world.directory + (world.dataPacks.isEmpty() ? "" : " | Datapacks: " + String.join(", ", world.dataPacks)));
             details.add(description, BorderLayout.CENTER);
+            description.setVisible(false); // Compact face: details appear on hover.
+            java.awt.event.MouseAdapter worldHover = new java.awt.event.MouseAdapter() {
+                @Override public void mouseEntered(java.awt.event.MouseEvent event) { description.setVisible(true); }
+                @Override public void mouseExited(java.awt.event.MouseEvent event) { description.setVisible(false); }
+            };
+            card.addMouseListener(worldHover); thumbnail.addMouseListener(worldHover); heading.addMouseListener(worldHover);
             if (world.local) details.add(toolbar(primaryButton("Launch", () -> launchLocalWorld(world)), button("Open folder", () -> openFolder(world.directory))), BorderLayout.SOUTH);
             else details.add(toolbar(primaryButton("Play locally", () -> launchManagedWorld(world, false)),
                     button("Server console", () -> manageWorld(world)),
