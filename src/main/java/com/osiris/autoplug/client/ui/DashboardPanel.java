@@ -219,7 +219,10 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         row.add(button("More…", () -> { hideCardActions(); showServerDetails(server); }));
         popup.add(row);
         cardActionsPopup = popup;
-        popup.show(anchor, 0, anchor.getHeight());
+        if (anchor.isShowing()) {
+            try { popup.show(anchor, 0, anchor.getHeight()); }
+            catch (java.awt.IllegalComponentStateException ignored) { cardActionsPopup = null; }
+        }
     }
     private void hideCardActions() {
         if (cardActionsPopup != null) { cardActionsPopup.setVisible(false); cardActionsPopup = null; }
@@ -426,6 +429,7 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
                 action.addFocusListener(new java.awt.event.FocusAdapter() { @Override public void focusGained(java.awt.event.FocusEvent e) { selectServer(server, false); } });
             }
             details.add(controls, BorderLayout.SOUTH); panel.add(details, BorderLayout.CENTER);
+            players.setVisible(false); version.setVisible(false); latency.setVisible(false); controls.setVisible(false); // Icon-first default face: reveal on hover.
             bindServerKey("LEFT", "previous-server", () -> navigateServer(server, -1));
             bindServerKey("RIGHT", "next-server", () -> navigateServer(server, 1));
             bindServerKey("UP", "previous-server-row", () -> navigateServer(server, -serverCards.columns()));
@@ -433,8 +437,8 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             bindServerKey("ENTER", "join-server", () -> { selectServer(server, false); joinSelected(); });
             java.awt.event.MouseAdapter click = new java.awt.event.MouseAdapter() {
                 @Override public void mousePressed(java.awt.event.MouseEvent e) { selectServer(server, true); }
-                @Override public void mouseEntered(java.awt.event.MouseEvent e) { message.setVisible(true); showCardActions(ServerCard.this, icon, e); }
-                @Override public void mouseExited(java.awt.event.MouseEvent e) { message.setVisible(false); hideCardActions(); }
+                @Override public void mouseEntered(java.awt.event.MouseEvent e) { message.setVisible(true); players.setVisible(true); version.setVisible(true); latency.setVisible(true); controls.setVisible(true); showCardActions(ServerCard.this, icon, e); }
+                @Override public void mouseExited(java.awt.event.MouseEvent e) { message.setVisible(false); players.setVisible(false); version.setVisible(false); latency.setVisible(false); controls.setVisible(false); hideCardActions(); }
             };
             for (Component child : new Component[]{panel, thumbnail, heading, icon, address, body, stateRow, state, message, facts, players, version, latency}) child.addMouseListener(click);
         }

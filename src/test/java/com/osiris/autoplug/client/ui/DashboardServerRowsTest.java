@@ -133,6 +133,42 @@ class DashboardServerRowsTest {
         } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
     }
 
+    @Test void serverCardDefaultsToIconFaceAndRevealsDetailsOnHover() throws Exception {
+        AtomicReference<DashboardPanel> panel = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> panel.set(new DashboardPanel(new LauncherActions() {},
+                new ServerBrowserService(directory.resolve("servers.json"), directory.resolve("servers.dat")), false)));
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5); boolean[] ready = {false};
+            while (!ready[0] && System.nanoTime() < deadline) {
+                SwingUtilities.invokeAndWait(() -> ready[0] = ((JProgressBar)find(panel.get(), "activity-progress")).getValue() == 100);
+                if (!ready[0]) Thread.sleep(15);
+            }
+            assertTrue(ready[0]);
+            SwingUtilities.invokeAndWait(() -> {
+                SavedServer server = new SavedServer("Fixture", "hover.example.invalid");
+                Map<String, ServerStatus> statuses = new HashMap<>();
+                statuses.put(server.address, new ServerStatus(true, "Hello", "1.21.1", 3, 20, 767, 40, "SUCCESS"));
+                panel.get().displayServers(Collections.singletonList(server), statuses);
+                Container card = find(panel.get(), "server-" + server.address);
+                assertNotNull(card, "card must exist");
+                // Default face: name and status visible, MOTD/facts/actions hidden.
+                assertTrue(find(card, "select-server-" + server.address).isVisible(), "name visible");
+                assertTrue(find(card, "server-status").isVisible(), "status visible");
+                assertFalse(find(card, "server-message").isVisible(), "MOTD hidden by default");
+                assertFalse(find(card, "server-players").isVisible(), "players hidden by default");
+                // Hovering the card reveals the details.
+                card.dispatchEvent(new java.awt.event.MouseEvent(card, java.awt.event.MouseEvent.MOUSE_ENTERED,
+                        System.currentTimeMillis(), 0, 5, 5, 0, false));
+                assertTrue(find(card, "server-message").isVisible(), "MOTD revealed on hover");
+                assertTrue(find(card, "server-players").isVisible(), "players revealed on hover");
+                // Leaving hides them again.
+                card.dispatchEvent(new java.awt.event.MouseEvent(card, java.awt.event.MouseEvent.MOUSE_EXITED,
+                        System.currentTimeMillis(), 0, 5, 5, 0, false));
+                assertFalse(find(card, "server-message").isVisible(), "MOTD hidden after leave");
+            });
+        } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
+    }
+
     private static void paint(JComponent component) {
         BufferedImage image = new BufferedImage(Math.max(1, component.getWidth()), Math.max(1, component.getHeight()), BufferedImage.TYPE_INT_ARGB);
         Graphics2D graphics = image.createGraphics(); try { component.paint(graphics); } finally { graphics.dispose(); }
