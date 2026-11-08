@@ -221,6 +221,41 @@ class DashboardServerRowsTest {
         } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
     }
 
+    @Test void renderServerBrowserPreview() throws Exception {
+        AtomicReference<DashboardPanel> panel = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> panel.set(new DashboardPanel(new LauncherActions() {},
+                new ServerBrowserService(directory.resolve("servers.json"), directory.resolve("servers.dat")), false)));
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5); boolean[] ready = {false};
+            while (!ready[0] && System.nanoTime() < deadline) {
+                SwingUtilities.invokeAndWait(() -> ready[0] = ((JProgressBar)find(panel.get(), "activity-progress")).getValue() == 100);
+                if (!ready[0]) Thread.sleep(15);
+            }
+            assertTrue(ready[0]);
+            SwingUtilities.invokeAndWait(() -> {
+                SavedServer online = new SavedServer("Quiet Cove", "cove.example.invalid");
+                SavedServer offline = new SavedServer("Skyline Survival", "skyline.example.invalid");
+                Map<String, ServerStatus> statuses = new LinkedHashMap<>();
+                statuses.put(online.address, new ServerStatus(true, "A relaxed place to build and explore.", "1.21.1", 3, 20, 767, 40, "SUCCESS"));
+                statuses.put(offline.address, new ServerStatus(false, "", "", 0, 0, 0, 0, "Connection refused"));
+                panel.get().displayServers(Arrays.asList(online, offline), statuses);
+                panel.get().setSize(1100, 760);
+                for (int i = 0; i < 6; i++) layout(panel.get());
+                java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(1100, 760, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+                java.awt.Graphics2D graphics = image.createGraphics();
+                try { panel.get().paint(graphics); } finally { graphics.dispose(); }
+                java.nio.file.Path out = java.nio.file.Paths.get("target", "server-browser.png");
+                boolean written;
+                try {
+                    java.nio.file.Files.createDirectories(out.getParent());
+                    javax.imageio.ImageIO.write(image, "png", out.toFile());
+                    written = java.nio.file.Files.isRegularFile(out) && java.nio.file.Files.size(out) > 0;
+                } catch (java.io.IOException e) { throw new RuntimeException(e); }
+                assertTrue(written, "preview PNG written");
+            });
+        } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
+    }
+
     private static void paint(JComponent component) {
         BufferedImage image = new BufferedImage(Math.max(1, component.getWidth()), Math.max(1, component.getHeight()), BufferedImage.TYPE_INT_ARGB);
         Graphics2D graphics = image.createGraphics(); try { component.paint(graphics); } finally { graphics.dispose(); }
