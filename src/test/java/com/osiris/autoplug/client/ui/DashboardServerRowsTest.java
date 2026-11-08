@@ -133,6 +133,30 @@ class DashboardServerRowsTest {
         } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
     }
 
+    @Test void searchBarBesideTabsIsNotStretchedToFullHeight() throws Exception {
+        AtomicReference<DashboardPanel> panel = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> panel.set(new DashboardPanel(new LauncherActions() {},
+                new ServerBrowserService(directory.resolve("servers.json"), directory.resolve("servers.dat")), false)));
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5); boolean[] ready = {false};
+            while (!ready[0] && System.nanoTime() < deadline) {
+                SwingUtilities.invokeAndWait(() -> ready[0] = ((JProgressBar)find(panel.get(), "activity-progress")).getValue() == 100);
+                if (!ready[0]) Thread.sleep(15);
+            }
+            assertTrue(ready[0]);
+            SwingUtilities.invokeAndWait(() -> {
+                panel.get().setSize(1200, 820);
+                for (int i = 0; i < 6; i++) layout(panel.get());
+                JTextField search = (JTextField) find(panel.get(), "server-search");
+                assertNotNull(search);
+                int preferred = search.getPreferredSize().height;
+                assertTrue(search.getHeight() > 0, "search field must be laid out");
+                assertTrue(search.getHeight() <= preferred + 16, "search field must not be stretched vertically: height=" + search.getHeight() + " preferred=" + preferred + " panel=" + panel.get().getHeight());
+                assertTrue(search.getHeight() < panel.get().getHeight() / 2, "search field must not fill the panel height");
+            });
+        } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
+    }
+
     @Test void serverCardDefaultsToIconFaceAndRevealsDetailsOnHover() throws Exception {
         AtomicReference<DashboardPanel> panel = new AtomicReference<>();
         SwingUtilities.invokeAndWait(() -> panel.set(new DashboardPanel(new LauncherActions() {},
