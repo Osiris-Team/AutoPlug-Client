@@ -204,6 +204,26 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             run("Saving favorite", () -> { browser.add(server.name, server.address); return browser.list(); }, this::showServers);
         } catch (IllegalArgumentException e) { error(e); }
     }
+    private javax.swing.JPopupMenu cardActionsPopup;
+    /** Hover flyout: quick-action icon buttons over the card, without enlarging the tile. */
+    private void showCardActions(ServerCard card, JComponent anchor, java.awt.event.MouseEvent event) {
+        hideCardActions();
+        SavedServer server = card.server;
+        javax.swing.JPopupMenu popup = new javax.swing.JPopupMenu();
+        popup.setBorder(new EmptyBorder(4, 4, 4, 4));
+        JPanel row = DashboardTheme.transparent(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        row.add(iconButton("Join", "join", () -> { hideCardActions(); selectServer(server, false); joinSelected(); }));
+        row.add(iconButton("Ping", "ping", () -> { hideCardActions(); selectServer(server, false); pingSelected(); }));
+        row.add(iconButton("Copy address", "copy", () -> { hideCardActions(); selectServer(server, false); copyServerAddress(); }));
+        row.add(iconButton("Edit", "edit", () -> { hideCardActions(); selectServer(server, false); editServer(); }));
+        row.add(button("More…", () -> { hideCardActions(); showServerDetails(server); }));
+        popup.add(row);
+        cardActionsPopup = popup;
+        popup.show(anchor, 0, anchor.getHeight());
+    }
+    private void hideCardActions() {
+        if (cardActionsPopup != null) { cardActionsPopup.setVisible(false); cardActionsPopup = null; }
+    }
     /** Detail overlay for a favorite: shows every detail and action without enlarging the grid card. */
     private void showServerDetails(SavedServer server) {
         ServerStatus value = serverStatuses.get(server.address);
@@ -412,6 +432,8 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             bindServerKey("ENTER", "join-server", () -> { selectServer(server, false); joinSelected(); });
             java.awt.event.MouseAdapter click = new java.awt.event.MouseAdapter() {
                 @Override public void mousePressed(java.awt.event.MouseEvent e) { selectServer(server, true); }
+                @Override public void mouseEntered(java.awt.event.MouseEvent e) { showCardActions(ServerCard.this, icon, e); }
+                @Override public void mouseExited(java.awt.event.MouseEvent e) { hideCardActions(); }
             };
             for (Component child : new Component[]{panel, thumbnail, heading, icon, address, body, stateRow, state, message, facts, players, version, latency}) child.addMouseListener(click);
         }
