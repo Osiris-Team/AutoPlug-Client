@@ -394,7 +394,9 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             icon.setName("server-icon"); icon.setPreferredSize(new Dimension(96, 96));
             icon.setToolTipText("Server icon (shown when supplied by the server)");
             icon.getAccessibleContext().setAccessibleName("Server icon for " + server.name);
-            thumbnail.add(icon); panel.add(thumbnail, BorderLayout.WEST);
+            thumbnail.add(icon);
+            // Icon-forward tile: the server icon is shown on top, with name and status beneath it.
+            panel.add(thumbnail, BorderLayout.NORTH);
             JPanel details = DashboardTheme.transparent(new BorderLayout(0, 6));
             JPanel heading = DashboardTheme.transparent(new BorderLayout(0, 4));
             JPanel stateRow = DashboardTheme.transparent(new FlowLayout(FlowLayout.LEFT, 0, 0));
@@ -490,7 +492,7 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         label.setToolTipText("Details: " + text); DashboardTheme.tint(label, false); return label;
     }
     private static final class ServerGrid extends JPanel implements Scrollable {
-        private static final int GAP = 12, CARD_HEIGHT = 246;
+        private static final int GAP = 12, CARD_HEIGHT = 340;
         private int previousColumns;
         ServerGrid() { super(null); setOpaque(false); }
         int columns() { int width = getWidth(); if (width <= 0 && getParent() != null) width = getParent().getWidth(); return Math.max(1, Math.min(4, width / 380)); }

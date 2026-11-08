@@ -193,6 +193,34 @@ class DashboardServerRowsTest {
         } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
     }
 
+    @Test void serverCardIsIconForwardTile() throws Exception {
+        AtomicReference<DashboardPanel> panel = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> panel.set(new DashboardPanel(new LauncherActions() {},
+                new ServerBrowserService(directory.resolve("servers.json"), directory.resolve("servers.dat")), false)));
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5); boolean[] ready = {false};
+            while (!ready[0] && System.nanoTime() < deadline) {
+                SwingUtilities.invokeAndWait(() -> ready[0] = ((JProgressBar)find(panel.get(), "activity-progress")).getValue() == 100);
+                if (!ready[0]) Thread.sleep(15);
+            }
+            assertTrue(ready[0]);
+            SwingUtilities.invokeAndWait(() -> {
+                SavedServer server = new SavedServer("Tile", "tile.example.invalid");
+                panel.get().displayServers(Collections.singletonList(server), Collections.emptyMap());
+                panel.get().setSize(900, 700); for (int i = 0; i < 6; i++) layout(panel.get());
+                Container card = find(panel.get(), "server-" + server.address);
+                JLabel icon = (JLabel) find(card, "server-icon");
+                AbstractButton name = (AbstractButton) find(card, "select-server-" + server.address);
+                assertNotNull(icon); assertNotNull(name);
+                Rectangle iconBounds = SwingUtilities.convertRectangle(icon.getParent(), icon.getBounds(), card);
+                Rectangle nameBounds = SwingUtilities.convertRectangle(name.getParent(), name.getBounds(), card);
+                assertTrue(iconBounds.y + iconBounds.height <= nameBounds.y, "icon must sit above the name: icon.bottom=" + (iconBounds.y + iconBounds.height) + " name.y=" + nameBounds.y);
+                int iconCenter = iconBounds.x + iconBounds.width / 2, cardCenter = card.getWidth() / 2;
+                assertTrue(Math.abs(iconCenter - cardCenter) <= 40, "icon must be roughly centered: iconCenter=" + iconCenter + " cardCenter=" + cardCenter);
+            });
+        } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
+    }
+
     private static void paint(JComponent component) {
         BufferedImage image = new BufferedImage(Math.max(1, component.getWidth()), Math.max(1, component.getHeight()), BufferedImage.TYPE_INT_ARGB);
         Graphics2D graphics = image.createGraphics(); try { component.paint(graphics); } finally { graphics.dispose(); }
