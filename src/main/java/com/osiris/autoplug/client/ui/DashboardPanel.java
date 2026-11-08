@@ -181,7 +181,11 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         serverSearch.setColumns(16);
         JPanel tabHeaderRow = DashboardTheme.transparent(new BorderLayout(8, 0));
         tabHeaderRow.add(serverTabs, BorderLayout.CENTER);
-        tabHeaderRow.add(toolbar(serverSearch, serverSort, reverseServerSort), BorderLayout.EAST);
+        // Keep the compact search/sort bar top-aligned beside the tabs; anchoring it NORTH prevents
+        // BorderLayout.EAST from stretching it down the full height of the panel.
+        JPanel quickBar = DashboardTheme.transparent(new BorderLayout());
+        quickBar.add(toolbar(serverSearch, serverSort, reverseServerSort), BorderLayout.NORTH);
+        tabHeaderRow.add(quickBar, BorderLayout.EAST);
         page.add(tabHeaderRow, BorderLayout.CENTER); return page;
     }
     private void showPage(String name) {
