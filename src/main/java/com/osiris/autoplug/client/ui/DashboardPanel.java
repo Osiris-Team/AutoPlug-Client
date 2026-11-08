@@ -413,6 +413,7 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             JPanel facts = toolbar(players, version, latency);
             players.setName("server-players"); version.setName("server-version"); latency.setName("server-latency");
             body.add(facts, BorderLayout.SOUTH); details.add(body, BorderLayout.CENTER);
+            message.setVisible(false); // Compact face: MOTD hidden until the card is hovered.
             JPanel controls = toolbar(primaryButton("Join", () -> { selectServer(server, false); joinSelected(); }),
                     iconButton("Ping selected", "ping", () -> { selectServer(server, false); pingSelected(); }),
                     iconButton("Copy address", "copy", () -> { selectServer(server, false); copyServerAddress(); }),
@@ -432,8 +433,8 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             bindServerKey("ENTER", "join-server", () -> { selectServer(server, false); joinSelected(); });
             java.awt.event.MouseAdapter click = new java.awt.event.MouseAdapter() {
                 @Override public void mousePressed(java.awt.event.MouseEvent e) { selectServer(server, true); }
-                @Override public void mouseEntered(java.awt.event.MouseEvent e) { showCardActions(ServerCard.this, icon, e); }
-                @Override public void mouseExited(java.awt.event.MouseEvent e) { hideCardActions(); }
+                @Override public void mouseEntered(java.awt.event.MouseEvent e) { message.setVisible(true); showCardActions(ServerCard.this, icon, e); }
+                @Override public void mouseExited(java.awt.event.MouseEvent e) { message.setVisible(false); hideCardActions(); }
             };
             for (Component child : new Component[]{panel, thumbnail, heading, icon, address, body, stateRow, state, message, facts, players, version, latency}) child.addMouseListener(click);
         }
