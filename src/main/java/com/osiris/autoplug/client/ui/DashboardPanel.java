@@ -179,14 +179,18 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         serverTabs.addTab("Favorites", content); serverTabs.addTab("Managed worlds & consoles", managedWorldPanel);
         serverTabs.addChangeListener(e -> { if (serverTabs.getSelectedIndex() == 1) managedWorldPanel.refresh(); });
         serverSearch.setColumns(16);
-        JPanel tabHeaderRow = DashboardTheme.transparent(new BorderLayout(8, 0));
+        // Search/sort live in their own thin top strip ABOVE the tabs. Putting them beside the
+        // tabs (BorderLayout.EAST) caused the quick-bar container to fill the full vertical
+        // height of the tab area, producing an empty stretched column down to the bottom.
+        JPanel topStrip = DashboardTheme.surface(new BorderLayout(8, 0), 6);
+        topStrip.setName("server-top-strip");
+        topStrip.add(toolbar(serverSearch, serverSort, reverseServerSort), BorderLayout.CENTER);
+        JPanel tabHeaderRow = DashboardTheme.transparent(new BorderLayout());
         tabHeaderRow.add(serverTabs, BorderLayout.CENTER);
-        // Keep the compact search/sort bar top-aligned beside the tabs; anchoring it NORTH prevents
-        // BorderLayout.EAST from stretching it down the full height of the panel.
-        JPanel quickBar = DashboardTheme.transparent(new BorderLayout());
-        quickBar.add(toolbar(serverSearch, serverSort, reverseServerSort), BorderLayout.NORTH);
-        tabHeaderRow.add(quickBar, BorderLayout.EAST);
-        page.add(tabHeaderRow, BorderLayout.CENTER); return page;
+        JPanel pageBody = DashboardTheme.transparent(new BorderLayout());
+        pageBody.add(topStrip, BorderLayout.NORTH);
+        pageBody.add(tabHeaderRow, BorderLayout.CENTER);
+        page.add(pageBody, BorderLayout.CENTER); return page;
     }
     private void showPage(String name) {
         cards.show(pages, name); navigationTitle.setText(name);
@@ -432,6 +436,9 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             }
             details.add(controls, BorderLayout.SOUTH); panel.add(details, BorderLayout.CENTER);
             players.setVisible(false); version.setVisible(false); latency.setVisible(false); controls.setVisible(false); // Icon-first default face: reveal on hover.
+            // AC2: default grid face must be ICON ONLY. Name and status are hidden until the card is
+            // hovered; details (MOTD/facts/actions) were already hidden above.
+            select.setVisible(false); address.setVisible(false); state.setVisible(false);
             bindServerKey("LEFT", "previous-server", () -> navigateServer(server, -1));
             bindServerKey("RIGHT", "next-server", () -> navigateServer(server, 1));
             bindServerKey("UP", "previous-server-row", () -> navigateServer(server, -serverCards.columns()));
@@ -439,8 +446,8 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             bindServerKey("ENTER", "join-server", () -> { selectServer(server, false); joinSelected(); });
             java.awt.event.MouseAdapter click = new java.awt.event.MouseAdapter() {
                 @Override public void mousePressed(java.awt.event.MouseEvent e) { selectServer(server, true); }
-                @Override public void mouseEntered(java.awt.event.MouseEvent e) { message.setVisible(true); players.setVisible(true); version.setVisible(true); latency.setVisible(true); controls.setVisible(true); showCardActions(ServerCard.this, icon, e); }
-                @Override public void mouseExited(java.awt.event.MouseEvent e) { message.setVisible(false); players.setVisible(false); version.setVisible(false); latency.setVisible(false); controls.setVisible(false); hideCardActions(); }
+                @Override public void mouseEntered(java.awt.event.MouseEvent e) { select.setVisible(true); address.setVisible(true); state.setVisible(true); message.setVisible(true); players.setVisible(true); version.setVisible(true); latency.setVisible(true); controls.setVisible(true); showCardActions(ServerCard.this, icon, e); }
+                @Override public void mouseExited(java.awt.event.MouseEvent e) { select.setVisible(false); address.setVisible(false); state.setVisible(false); message.setVisible(false); players.setVisible(false); version.setVisible(false); latency.setVisible(false); controls.setVisible(false); hideCardActions(); }
             };
             for (Component child : new Component[]{panel, thumbnail, heading, icon, address, body, stateRow, state, message, facts, players, version, latency}) child.addMouseListener(click);
         }

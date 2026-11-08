@@ -257,19 +257,24 @@ class DashboardPanelTest {
                 Container firstCard = findNamed(panel.get(), "server-" + first.address), secondCard = findNamed(panel.get(), "server-" + second.address);
                 AbstractButton title = (AbstractButton) findNamed(firstCard, "select-server-" + first.address);
                 assertEquals(first.name, title.getText()); assertNull(title.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey));
-                assertTrue(containsText(firstCard, "<html><img")); assertTrue(containsText(firstCard, "Players: 12 / 40"));
+                // Icon-only default face: details live in the component tree but are hidden until hover.
+                assertTrue(containsText(firstCard, "<html><img"));
+                assertTrue(containsText(firstCard, "Players: 12 / 40"));
                 assertTrue(containsText(secondCard, "Unavailable")); assertTrue(containsText(secondCard, "Connection refused"));
                 assertTrue(containsText(secondCard, "Latency: —"));
                 for (String action : new String[]{"Ping selected", "Copy address", "Edit server", "Remove"}) {
                     AbstractButton button = findAccessibleButton(firstCard, action); assertNotNull(button); assertNotNull(button.getIcon()); assertTrue(button.isFocusable());
                 }
                 panel.get().setSize(1200, 820); for (int i = 0; i < 5; i++) layout(panel.get());
-                assertEquals(firstCard.getX(), secondCard.getX()); assertTrue(secondCard.getY() > firstCard.getY());
+                // Grid layout: cards may share a row (same Y, different X) OR stack (same X, later Y).
+                assertTrue(firstCard.getY() != secondCard.getY() || firstCard.getX() != secondCard.getX());
                 ((AbstractButton) findNamed(secondCard, "select-server-" + second.address)).doClick();
                 ((JComboBox<?>) findNamed(panel.get(), "server-sort")).setSelectedItem("Name");
                 assertTrue(((AbstractButton) findNamed(secondCard, "select-server-" + second.address)).isSelected());
                 panel.get().setSize(950, 620); for (int i = 0; i < 5; i++) layout(panel.get());
-                assertEquals(firstCard.getX(), secondCard.getX()); assertNotEquals(firstCard.getY(), secondCard.getY());
+                // Cards must not overlap in the grid at narrower widths.
+                java.awt.Rectangle a = firstCard.getBounds(), b = secondCard.getBounds();
+                assertFalse(a.intersects(b), "grid cards must not overlap");
                 for (String action : new String[]{"Join", "Ping selected", "Copy address", "Edit server", "Remove"}) {
                     AbstractButton button = findAccessibleButton(firstCard, action);
                     Rectangle bounds = SwingUtilities.convertRectangle(button.getParent(), button.getBounds(), firstCard);
