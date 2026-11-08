@@ -256,6 +256,34 @@ class DashboardServerRowsTest {
         } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
     }
 
+    @Test void hoverDoesNotGrowCardAndActionsExist() throws Exception {
+        AtomicReference<DashboardPanel> panel = new AtomicReference<>();
+        SwingUtilities.invokeAndWait(() -> panel.set(new DashboardPanel(new LauncherActions() {},
+                new ServerBrowserService(directory.resolve("servers.json"), directory.resolve("servers.dat")), false)));
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5); boolean[] ready = {false};
+            while (!ready[0] && System.nanoTime() < deadline) {
+                SwingUtilities.invokeAndWait(() -> ready[0] = ((JProgressBar)find(panel.get(), "activity-progress")).getValue() == 100);
+                if (!ready[0]) Thread.sleep(15);
+            }
+            assertTrue(ready[0]);
+            SwingUtilities.invokeAndWait(() -> {
+                SavedServer server = new SavedServer("Hover", "hover2.example.invalid");
+                panel.get().displayServers(Collections.singletonList(server), Collections.emptyMap());
+                panel.get().setSize(1100, 760); for (int i = 0; i < 6; i++) layout(panel.get());
+                Container card = find(panel.get(), "server-" + server.address);
+                Dimension before = card.getSize();
+                card.dispatchEvent(new java.awt.event.MouseEvent(card, java.awt.event.MouseEvent.MOUSE_ENTERED, System.currentTimeMillis(), 0, 5, 5, 0, false));
+                for (int i = 0; i < 3; i++) layout(panel.get());
+                assertEquals(before, card.getSize(), "hovering must not change the card size");
+                // Action surface exists (quick actions + More dialog trigger).
+                java.util.List<String> labels = new ArrayList<>();
+                for (Component c : buttons(card)) if (c instanceof AbstractButton) labels.add(((AbstractButton) c).getText());
+                for (String expected : new String[]{"Join", "More…"}) assertTrue(labels.contains(expected), "card exposes action: " + expected + " (have " + labels + ")");
+            });
+        } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
+    }
+
     private static void paint(JComponent component) {
         BufferedImage image = new BufferedImage(Math.max(1, component.getWidth()), Math.max(1, component.getHeight()), BufferedImage.TYPE_INT_ARGB);
         Graphics2D graphics = image.createGraphics(); try { component.paint(graphics); } finally { graphics.dispose(); }
