@@ -98,5 +98,7 @@ public interface LauncherActions {
         public boolean upnp = true;
         public boolean rememberAccount = false;
         public boolean fullscreen = true;
+        /** Keep Minecraft settings/configs (including mods and plugins) intact between versions. Enabled by default. */
+        public boolean keepConfigs = true;
     }
 }

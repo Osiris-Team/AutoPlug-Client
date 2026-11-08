@@ -55,7 +55,7 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
     private String selectedServerAddress;
     private final DefaultTableModel profileModel = model("Name", "Minecraft", "Loader", "Type", "Template", "Ready");
     private final JTable profileTable = table(profileModel);
-    private final JPanel worldCards = new WorldList();
+    private final JPanel worldCards = new WorldGrid();
     private final Map<String, ServerStatus> serverStatuses = new HashMap<>();
     private final Map<String, Long> serverPingRequests = new HashMap<>();
     private long nextServerPingRequest;
@@ -73,6 +73,7 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
     private final JCheckBox upnp = new JCheckBox("Use UPnP when I explicitly share a world");
     private final JCheckBox rememberAccount = new JCheckBox("Remember Microsoft account on this computer");
     private final JCheckBox fullscreen = new JCheckBox("Launch Minecraft in fullscreen");
+    private final JCheckBox keepConfigs = new JCheckBox("Keep settings, configs, mods and plugins intact between versions");
     private final JLabel account = new JLabel("Loading account…");
     private ServerConsolePanel console;
     private SettingsInfo loadedSettings;
@@ -159,7 +160,7 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         serverSort.setName("server-sort"); serverSort.getAccessibleContext().setAccessibleName("Sort servers");
         reverseServerSort.setName("server-sort-descending"); reverseServerSort.setIcon(DashboardTheme.icon("sort"));
         reverseServerSort.setToolTipText("Reverse the selected sort order");
-        controls.add(toolbar(new JLabel("Search"), serverSearch, new JLabel("Sort"), serverSort, reverseServerSort), BorderLayout.SOUTH);
+        // Search and sort now live in a compact bar beside the favorites/managed tabs (see below).
         serverSearch.getDocument().addDocumentListener(new javax.swing.event.DocumentListener() {
             public void insertUpdate(javax.swing.event.DocumentEvent e) { arrangeServerCards(); }
             public void removeUpdate(javax.swing.event.DocumentEvent e) { arrangeServerCards(); }
@@ -177,7 +178,11 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         managedWorldPanel = new ManagedWorldPanel(actions, world -> launchManagedWorld(world, false), this::openFolder);
         serverTabs.addTab("Favorites", content); serverTabs.addTab("Managed worlds & consoles", managedWorldPanel);
         serverTabs.addChangeListener(e -> { if (serverTabs.getSelectedIndex() == 1) managedWorldPanel.refresh(); });
-        page.add(serverTabs, BorderLayout.CENTER); return page;
+        serverSearch.setColumns(16);
+        JPanel tabHeaderRow = DashboardTheme.transparent(new BorderLayout(8, 0));
+        tabHeaderRow.add(serverTabs, BorderLayout.CENTER);
+        tabHeaderRow.add(toolbar(serverSearch, serverSort, reverseServerSort), BorderLayout.EAST);
+        page.add(tabHeaderRow, BorderLayout.CENTER); return page;
     }
     private void showPage(String name) {
         cards.show(pages, name); navigationTitle.setText(name);
@@ -194,6 +199,34 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             SavedServer server = new SavedServer(name.getText(), address.getText());
             run("Saving favorite", () -> { browser.add(server.name, server.address); return browser.list(); }, this::showServers);
         } catch (IllegalArgumentException e) { error(e); }
+    }
+    /** Detail overlay for a favorite: shows every detail and action without enlarging the grid card. */
+    private void showServerDetails(SavedServer server) {
+        ServerStatus value = serverStatuses.get(server.address);
+        StringBuilder text = new StringBuilder();
+        text.append(server.name).append('\n').append(server.address).append('\n');
+        if (value == null) text.append("Status: not checked yet");
+        else if (value.online) text.append("Status: online  ·  ").append(value.players).append('/').append(value.capacity)
+                .append("  ·  ").append(value.version == null || value.version.isEmpty() ? "version unknown" : value.version)
+                .append("  ·  ").append(value.latency).append(" ms");
+        else text.append("Status: offline").append(value.message == null || value.message.isEmpty() ? "" : " — " + value.message);
+        if (value != null && value.motd != null && !value.motd.isEmpty()) text.append('\n').append(value.motd);
+        Object[] options = {"Join", "Ping", "Copy address", "Edit", "Remove", "Close"};
+        int choice = JOptionPane.showOptionDialog(this, new JLabel("<html>" + escapeHtml(text.toString()).replace("\n", "<br>") + "</html>"),
+                "Server details", JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, options, options[options.length - 1]);
+        if (choice < 0 || choice == options.length - 1) return;
+        selectServer(server, false);
+        switch (choice) {
+            case 0: joinSelected(); break;
+            case 1: pingSelected(); break;
+            case 2: copyServerAddress(); break;
+            case 3: editServer(); break;
+            case 4: removeServer(); break;
+            default: break;
+        }
+    }
+    private static String escapeHtml(String value) {
+        return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
     private void removeServer() {
         SavedServer selected = selectedServer(); if (selected == null) return;
@@ -283,6 +316,11 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         });
         if (!"Favorite order".equals(sort)) ordered.sort(order.thenComparing(card -> card.server.address));
         if (reverseServerSort.isSelected()) Collections.reverse(ordered);
+        // Group online (and still-checking) servers first; show offline ones at the bottom.
+        List<ServerCard> grouped = new ArrayList<>(ordered.size());
+        for (ServerCard card : ordered) { ServerStatus s = serverStatuses.get(card.server.address); if (s == null || s.online) grouped.add(card); }
+        for (ServerCard card : ordered) { ServerStatus s = serverStatuses.get(card.server.address); if (s != null && !s.online) grouped.add(card); }
+        ordered = grouped;
         ServerCard firstVisible = null; int index = 0;
         for (ServerCard card : ordered) {
             serverCards.setComponentZOrder(card.panel, index++);
@@ -355,7 +393,8 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
                     iconButton("Ping selected", "ping", () -> { selectServer(server, false); pingSelected(); }),
                     iconButton("Copy address", "copy", () -> { selectServer(server, false); copyServerAddress(); }),
                     iconButton("Edit server", "edit", () -> { selectServer(server, false); editServer(); }),
-                    iconButton("Remove", "delete", () -> { selectServer(server, false); removeServer(); }));
+                    iconButton("Remove", "delete", () -> { selectServer(server, false); removeServer(); }),
+                    button("More…", () -> showServerDetails(server)));
             for (Component child : controls.getComponents()) if (child instanceof AbstractButton) {
                 AbstractButton action = (AbstractButton) child;
                 action.getAccessibleContext().setAccessibleDescription(action.getToolTipText() + " for " + server.name + " at " + server.address);
@@ -423,7 +462,7 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         private static final int GAP = 12, CARD_HEIGHT = 246;
         private int previousColumns;
         ServerGrid() { super(null); setOpaque(false); }
-        int columns() { return 1; }
+        int columns() { int width = getWidth(); if (width <= 0 && getParent() != null) width = getParent().getWidth(); return Math.max(1, Math.min(4, width / 380)); }
         @Override public void doLayout() {
             int columns = columns(), width = Math.max(0, (getWidth() - GAP * (columns - 1)) / columns), index = 0;
             for (Component card : getComponents()) if (card.isVisible()) {
@@ -691,7 +730,6 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         JPanel controls = DashboardTheme.surface(new BorderLayout(), 8);
         controls.add(toolbar(primaryButton("Create world", this::createWorld), button("Refresh", this::refreshWorlds)));
         content.add(controls, BorderLayout.NORTH);
-        worldCards.setLayout(DashboardTheme.verticalStack());
         worldCards.setOpaque(false);
         JScrollPane scroll = DashboardTheme.scroll(worldCards);
         content.add(scroll, BorderLayout.CENTER);
@@ -780,12 +818,9 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
                     })), BorderLayout.SOUTH);
             card.add(details, BorderLayout.CENTER);
             nameWorldActions(card, world.name);
-            worldCards.add(card); worldCards.add(Box.createVerticalStrut(12));
+            worldCards.add(card);
         }
-        GridBagConstraints remaining = new GridBagConstraints();
-        remaining.gridx = 0; remaining.gridy = GridBagConstraints.RELATIVE; remaining.weightx = 1; remaining.weighty = 1;
-        remaining.fill = GridBagConstraints.BOTH;
-        worldCards.add(Box.createVerticalGlue(), remaining); worldCards.revalidate(); worldCards.repaint();
+        worldCards.revalidate(); worldCards.repaint();
     }
 
     static String worldMetadata(WorldInfo world) {
@@ -907,6 +942,8 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         JPanel defaults = settingsGroup("Defaults and sharing"); defaults.setName("settings-defaults");
         defaults.add(stackedFields("Default client profile", defaultProfile, "Preferred server port", port));
         defaults.add(fullscreen);
+        keepConfigs.setToolTipText("Preserves your options, config files, mods and plugins when switching Minecraft versions.");
+        defaults.add(keepConfigs);
         upnp.setText("Use UPnP when I choose Share"); defaults.add(upnp);
         JTextArea sharing = textArea(2); sharing.setText("Sharing is always explicit. UPnP opens a router port only after you choose Share.");
         DashboardTheme.tint(sharing, false); sharing.setBorder(new EmptyBorder(10, 0, 0, 0)); defaults.add(sharing);
@@ -982,11 +1019,34 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         public boolean getScrollableTracksViewportWidth() { return true; }
         public boolean getScrollableTracksViewportHeight() { return false; }
     }
+    /** Icon-style grid of world cards; the number of columns adapts to the available width. */
+    private static final class WorldGrid extends JPanel implements Scrollable {
+        private static final int GAP = 12, CARD_HEIGHT = 300;
+        private int previousColumns;
+        WorldGrid() { super(null); setOpaque(false); }
+        int columns() { int width = getWidth(); if (width <= 0 && getParent() != null) width = getParent().getWidth(); return Math.max(1, Math.min(4, width / 380)); }
+        @Override public void doLayout() {
+            int columns = columns(), width = Math.max(0, (getWidth() - GAP * (columns - 1)) / columns), index = 0;
+            for (Component card : getComponents()) if (card.isVisible()) {
+                card.setBounds((index % columns) * (width + GAP), (index / columns) * (CARD_HEIGHT + GAP), width, CARD_HEIGHT); index++;
+            }
+            if (previousColumns != columns) { previousColumns = columns; revalidate(); }
+        }
+        @Override public Dimension getPreferredSize() {
+            int count = 0; for (Component card : getComponents()) if (card.isVisible()) count++;
+            int rows = (count + columns() - 1) / columns(); return new Dimension(0, Math.max(0, rows * (CARD_HEIGHT + GAP) - GAP));
+        }
+        @Override public Dimension getPreferredScrollableViewportSize() { return new Dimension(800, 520); }
+        @Override public int getScrollableUnitIncrement(Rectangle visible, int orientation, int direction) { return 24; }
+        @Override public int getScrollableBlockIncrement(Rectangle visible, int orientation, int direction) { return Math.max(24, visible.height - 24); }
+        @Override public boolean getScrollableTracksViewportWidth() { return true; }
+        @Override public boolean getScrollableTracksViewportHeight() { return false; }
+    }
     private void refreshSettings() { run("Loading settings", actions::settings, this::showSettings); }
     private void showSettings(SettingsInfo settings) {
         loadedSettings = settings; java8.setText(settings.javaPaths.getOrDefault(8, settings.java8)); java17.setText(settings.javaPaths.getOrDefault(17, settings.java17)); java21.setText(settings.javaPaths.getOrDefault(21, settings.java21));
         StringJoiner extra = new StringJoiner("; "); settings.javaPaths.forEach((major, path) -> { if (major != 8 && major != 17 && major != 21) extra.add(major + "=" + path); }); extraJava.setText(extra.toString());
-        clientId.setText(settings.microsoftClientId); account.setText(settings.account); port.setValue(Math.max(1, Math.min(65535, settings.port))); upnp.setSelected(settings.upnp); rememberAccount.setSelected(settings.rememberAccount); fullscreen.setSelected(settings.fullscreen); refreshDefaultProfiles();
+        clientId.setText(settings.microsoftClientId); account.setText(settings.account); port.setValue(Math.max(1, Math.min(65535, settings.port))); upnp.setSelected(settings.upnp); rememberAccount.setSelected(settings.rememberAccount); fullscreen.setSelected(settings.fullscreen); keepConfigs.setSelected(settings.keepConfigs); refreshDefaultProfiles();
     }
     private void refreshDefaultProfiles() {
         String selected = loadedSettings == null ? "" : loadedSettings.defaultProfile;
@@ -1002,7 +1062,7 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             catch (RuntimeException e) { throw new IllegalArgumentException("Other runtimes must use major=path, separated by semicolons."); }
         }
         ProfileInfo profile = (ProfileInfo) defaultProfile.getSelectedItem(); settings.defaultProfile = profile == null ? "" : profile.id;
-        settings.port = (Integer) port.getValue(); settings.upnp = upnp.isSelected(); settings.rememberAccount = rememberAccount.isSelected(); settings.fullscreen = fullscreen.isSelected(); settings.microsoftClientId = clientId.getText().trim(); settings.account = account.getText(); return settings;
+        settings.port = (Integer) port.getValue(); settings.upnp = upnp.isSelected(); settings.rememberAccount = rememberAccount.isSelected(); settings.fullscreen = fullscreen.isSelected(); settings.keepConfigs = keepConfigs.isSelected(); settings.microsoftClientId = clientId.getText().trim(); settings.account = account.getText(); return settings;
     }
     private void saveSettings() {
         try { SettingsInfo settings = settingsFromForm(); run("Saving settings", () -> { actions.saveSettings(settings); return settings; }, this::showSettings); }

@@ -46,6 +46,7 @@ class ProfileUpdatesTest {
     @Test void unverifiedMigrationNeedsConfirmationAndDisablesWithBackup() throws Exception {
         ProfileStore store = new ProfileStore(temp.resolve("profiles")); Profile p = profile(store); p.migrationPending = true; store.save(p);
         ProfileUpdates updates = new ProfileUpdates(store, (pr, entry, file) -> null, (r, dest) -> fail("No download expected"));
+        updates.keepIncompatible = false; // Exercise the disable-with-backup path.
         assertThrows(IOException.class, () -> updates.update(p.id, false));
         updates.update(p.id, true);
         assertFalse(Files.exists(p.getDirectory().resolve("mods/example.jar")));

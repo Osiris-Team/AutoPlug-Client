@@ -133,10 +133,12 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         profiles.delete(id); plans.remove(id);
     }
     @Override public String checkProfile(String id) throws Exception {
-        requireIdle(id); ProfileUpdates.Plan plan = updates.check(id); plans.put(id, plan); return plan.summary();
+        requireIdle(id); updates.keepIncompatible = state.settings.keepConfigs;
+        ProfileUpdates.Plan plan = updates.check(id); plans.put(id, plan); return plan.summary();
     }
     @Override public String updateProfile(String id) throws Exception {
-        requireIdle(id); ProfileUpdates.Plan plan = plans.remove(id);
+        requireIdle(id); updates.keepIncompatible = state.settings.keepConfigs;
+        ProfileUpdates.Plan plan = plans.remove(id);
         if (plan == null) throw new IOException("Check this profile and review its update plan before applying");
         return updates.apply(plan, true);
     }

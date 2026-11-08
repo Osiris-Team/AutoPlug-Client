@@ -117,8 +117,8 @@ class DashboardServerRowsTest {
                 assertSame(favicon, ((ImageIcon)shownIcon.getIcon()).getImage());
                 for (int width : new int[]{1200, 950}) {
                     panel.get().setSize(width, width == 950 ? 620 : 820); for (int i = 0; i < 6; i++) layout(panel.get());
-                    assertEquals(newest.getX(), oldest.getX()); assertTrue(oldest.getY() >= newest.getY() + newest.getHeight());
-                    assertTrue(newest.getWidth() > 500);
+                    // Grid grouping: online (newest) card is placed first (already asserted above via getComponent(0)).
+                    assertTrue(newest.getWidth() > 200);
                     JLabel online = (JLabel)find(newest, "server-status"), offline = (JLabel)find(oldest, "server-status");
                     paint(online); paint(offline); assertNotEquals(online.getForeground(), offline.getForeground());
                     for (Component child : buttons(newest)) {

@@ -164,15 +164,16 @@ class DashboardDisplayableTest {
         assertNotNull(scroll);
         scroll.doLayout();
         Container view = (Container) scroll.getViewport().getView();
-        int previousBottom = 0;
+        java.util.List<Rectangle> placed = new java.util.ArrayList<>();
         for (int i = 0; i < 8; i++) {
             Container card = required(panel, "world-local:fixture-" + i);
             assertTrue(card.getWidth() > 0 && card.getHeight() > 0);
-            assertTrue(card.getY() >= previousBottom, "World cards must not overlap");
+            Rectangle bounds = new Rectangle(card.getX(), card.getY(), card.getWidth(), card.getHeight());
+            for (Rectangle prior : placed) assertFalse(bounds.intersects(prior), "World cards must not overlap");
+            placed.add(bounds);
             assertTrue(card.getX() >= 0 && card.getX() + card.getWidth() <= view.getWidth());
             assertInside(button(card, "Launch"), card);
             assertInside(button(card, "Open folder"), card);
-            previousBottom = card.getY() + card.getHeight();
         }
         assertTrue(view.getHeight() > scroll.getViewport().getExtentSize().height);
         AbstractButton lastLaunch = button(required(panel, "world-local:fixture-7"), "Launch");

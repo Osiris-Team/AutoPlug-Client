@@ -41,6 +41,8 @@ public class ProfileUpdates {
         }
     }
     private final ProfileStore profiles;
+    /** When enabled (default) incompatible/unknown mods and plugins are kept in place during version changes. */
+    public volatile boolean keepIncompatible = true;
     private final Resolver resolver;
     private final Downloader downloader;
     public ProfileUpdates(ProfileStore profiles) {
@@ -126,7 +128,7 @@ public class ProfileUpdates {
                         originals.put(file, profiles.getCache().store(file));
                         profiles.getCache().link(replacements.get(c), file);
                         c.entry.version = c.release.latestVersion;
-                    } else if (current.migrationPending && (c.status == Status.INCOMPATIBLE || c.status == Status.UNVERIFIED)) {
+                    } else if (current.migrationPending && !keepIncompatible && (c.status == Status.INCOMPATIBLE || c.status == Status.UNVERIFIED)) {
                         Path dest = file.resolveSibling(file.getFileName() + ".disabled");
                         Files.move(file, dest); disabled.add(dest);
                     } else profiles.getCache().link(profiles.getCache().store(file), file);
