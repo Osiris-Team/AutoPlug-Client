@@ -11,11 +11,11 @@ AUTO-GENERATED FILE, CHANGES SHOULD BE DONE IN ./JPM.java or ./src/main/java//JP
     <modelVersion>4.0.0</modelVersion>
     <groupId>com.osiris.autoplug.client</groupId>
     <artifactId>AutoPlug-Client</artifactId>
-    <version>10.2.4</version>
+    <version>11.0.0</version>
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <java.version>9</java.version>
-        <version>10.2.4</version>
+        <version>11.0.0</version>
         <main-class>com.osiris.autoplug.client.Main</main-class>
         <slf4j.version>2.0.13</slf4j.version>
         <name>AutoPlug-Client</name>
@@ -358,18 +358,26 @@ AUTO-GENERATED FILE, CHANGES SHOULD BE DONE IN ./JPM.java or ./src/main/java//JP
                 <executions>
                     <execution>
                         <id>default-compile</id>
-                        <configuration><excludes><exclude>com/osiris/autoplug/legacy/**</exclude></excludes></configuration>
+                        <configuration>
+                            <excludes>
+                                <exclude>com/osiris/autoplug/legacy/**</exclude>
+                            </excludes>
+                        </configuration>
                     </execution>
                     <execution>
                         <id>legacy-world-helper</id>
                         <phase>compile</phase>
-                        <goals><goal>compile</goal></goals>
+                        <goals>
+                            <goal>compile</goal>
+                        </goals>
                         <configuration>
                             <release>8</release>
+                            <useIncrementalCompilation>false</useIncrementalCompilation>
+                            <includes>
+                                <include>com/osiris/autoplug/legacy/**</include>
+                            </includes>
                             <source>8</source>
                             <target>8</target>
-                            <includes><include>com/osiris/autoplug/legacy/**</include></includes>
-                            <useIncrementalCompilation>false</useIncrementalCompilation>
                         </configuration>
                     </execution>
                 </executions>

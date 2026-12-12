@@ -83,6 +83,102 @@ public class ModrinthAPI {
         return metadata("/project/" + checkedId(project) + "/version?" + query).getAsJsonArray();
     }
     public JsonObject versionMetadata(String id) throws IOException { return metadata("/version/" + checkedId(id)).getAsJsonObject(); }
+
+    /**
+     * Searches Modrinth projects (mod, plugin, modpack, resourcepack, shader, datapack, or null/empty for all)
+     * optionally filtered by Minecraft game version and loader.
+     */
+    public com.google.gson.JsonArray searchProjects(String query, String projectType, String gameVersion, String loader, int limit) throws IOException {
+        return searchProjects(query, projectType, gameVersion, loader, "relevance", limit);
+    }
+
+    /**
+     * Searches Modrinth projects with explicit sort index ({@code relevance}, {@code downloads}, {@code updated}, {@code newest}).
+     */
+    public com.google.gson.JsonArray searchProjects(String query, String projectType, String gameVersion, String loader, String index, int limit) throws IOException {
+        return searchProjects(query, projectType, gameVersion, loader, index, limit, 0);
+    }
+
+    /**
+     * Searches Modrinth projects with explicit sort index and pagination offset.
+     */
+    public com.google.gson.JsonArray searchProjects(String query, String projectType, String gameVersion, String loader, String index, int limit, int offset) throws IOException {
+        java.util.List<java.util.List<String>> facets = new java.util.ArrayList<>();
+        if (projectType != null && !projectType.isEmpty() && !"all".equalsIgnoreCase(projectType)) {
+            facets.add(java.util.Collections.singletonList("project_type:" + projectType));
+        }
+        if (gameVersion != null && !gameVersion.isEmpty()) {
+            facets.add(java.util.Collections.singletonList("versions:" + gameVersion));
+        }
+        if (loader != null && !loader.isEmpty() && !"VANILLA".equalsIgnoreCase(loader)
+                && ("mod".equals(projectType) || "plugin".equals(projectType) || "modpack".equals(projectType))) {
+            facets.add(java.util.Collections.singletonList("categories:" + loader.toLowerCase(java.util.Locale.ROOT)));
+        }
+        StringBuilder path = new StringBuilder("/search?limit=").append(Math.max(1, Math.min(40, limit)));
+        if (offset > 0) path.append("&offset=").append(offset);
+        if (index != null && !index.isEmpty()) {
+            path.append("&index=").append(java.net.URLEncoder.encode(index, "UTF-8"));
+        }
+        if (query != null && !query.trim().isEmpty()) {
+            path.append("&query=").append(java.net.URLEncoder.encode(query.trim(), "UTF-8"));
+        }
+        if (!facets.isEmpty()) {
+            path.append("&facets=").append(java.net.URLEncoder.encode(new com.google.gson.Gson().toJson(facets), "UTF-8"));
+        }
+        JsonObject root = metadata(path.toString()).getAsJsonObject();
+        com.google.gson.JsonElement hits = root.get("hits");
+        return hits != null && hits.isJsonArray() ? hits.getAsJsonArray() : new com.google.gson.JsonArray();
+    }
+
+    /**
+     * Bulk update check via Modrinth {@code POST /v2/version_files/update} using SHA-1 hashes.
+     * Returns a JSON object mapping each matched SHA-1 hash to its latest compatible version JSON.
+     */
+    public JsonObject latestUpdatesBySha1(java.util.Collection<String> sha1Hashes, String gameVersion, String loader) throws IOException {
+        if (sha1Hashes == null || sha1Hashes.isEmpty()) return new JsonObject();
+        JsonObject payload = new JsonObject();
+        com.google.gson.JsonArray hashes = new com.google.gson.JsonArray();
+        for (String h : sha1Hashes) if (h != null && h.matches("[a-fA-F0-9]{40}")) hashes.add(h.toLowerCase(java.util.Locale.ROOT));
+        if (hashes.size() == 0) return new JsonObject();
+        payload.add("hashes", hashes);
+        payload.addProperty("algorithm", "sha1");
+        com.google.gson.JsonArray loaders = new com.google.gson.JsonArray();
+        if (loader != null && !loader.isEmpty() && !"VANILLA".equalsIgnoreCase(loader)) loaders.add(loader.toLowerCase(java.util.Locale.ROOT));
+        payload.add("loaders", loaders);
+        com.google.gson.JsonArray versions = new com.google.gson.JsonArray();
+        if (gameVersion != null && !gameVersion.isEmpty()) versions.add(gameVersion);
+        payload.add("game_versions", versions);
+
+        HttpURLConnection connection = openConnection("/version_files/update");
+        try {
+            connection.setRequestMethod("POST");
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json");
+            byte[] body = payload.toString().getBytes(StandardCharsets.UTF_8);
+            try (java.io.OutputStream out = connection.getOutputStream()) { out.write(body); }
+            int status = connection.getResponseCode();
+            if (status != 200) throw new IOException("Modrinth bulk update check returned HTTP " + status);
+            try (Reader reader = new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8)) {
+                com.google.gson.JsonElement parsed = com.google.gson.JsonParser.parseReader(reader);
+                return parsed != null && parsed.isJsonObject() ? parsed.getAsJsonObject() : new JsonObject();
+            }
+        } finally { connection.disconnect(); }
+    }
+
+    /** Lists releases for a project with optional game version and loader filters. */
+    public com.google.gson.JsonArray versionsMatching(String projectId, String gameVersion, String loader) throws IOException {
+        StringBuilder query = new StringBuilder();
+        if (loader != null && !loader.isEmpty() && !"VANILLA".equalsIgnoreCase(loader)) {
+            query.append("loaders=").append(java.net.URLEncoder.encode(new com.google.gson.Gson().toJson(java.util.Collections.singletonList(loader.toLowerCase(java.util.Locale.ROOT))), "UTF-8"));
+        }
+        if (gameVersion != null && !gameVersion.isEmpty()) {
+            if (query.length() > 0) query.append('&');
+            query.append("game_versions=").append(java.net.URLEncoder.encode(new com.google.gson.Gson().toJson(java.util.Collections.singletonList(gameVersion)), "UTF-8"));
+        }
+        String path = "/project/" + checkedId(projectId) + "/version" + (query.length() > 0 ? "?" + query : "");
+        return metadata(path).getAsJsonArray();
+    }
+
     private String checkedId(String id) throws IOException {
         if (id == null || !id.matches("[A-Za-z0-9_-]{1,128}")) throw new IOException("Invalid Modrinth identifier");
         return id;

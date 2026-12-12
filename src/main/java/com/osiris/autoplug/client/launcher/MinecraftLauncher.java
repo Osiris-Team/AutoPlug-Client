@@ -52,7 +52,14 @@ public class MinecraftLauncher {
         Files.createDirectories(request.gameDir);
         JsonObject vanilla = version(request.version, log);
         int major = requiredJava(vanilla);
-        Path java = runtimes.resolve(major, log);
+        Path java;
+        if (request.customJavaExecutable != null) {
+            if (!Files.isRegularFile(request.customJavaExecutable))
+                throw new IOException("Custom profile Java executable not found: " + request.customJavaExecutable);
+            java = request.customJavaExecutable;
+        } else {
+            java = runtimes.resolve(major, log);
+        }
         Path client = clientPath(vanilla, request.version);
         // Forge processors require the client jar before producing their merged profile.
         // Vanilla, Fabric and Quilt can download it alongside all other game files.
@@ -367,7 +374,12 @@ public class MinecraftLauncher {
         if (quickPlay || quickSingleplayer)
             values.put("quickPlayPath", request.gameDir.resolve("logs").resolve("quick-play.json").toString());
         List<String> args = new ArrayList<>();
-        args.add("-Xmx2G");
+        args.add("-Xmx" + request.maxMemoryMb + "M");
+        if (request.jvmArgs != null && !request.jvmArgs.isEmpty()) {
+            for (String extra : new UtilsString().splitBySpacesAndQuotes(request.jvmArgs)) {
+                if (!extra.isEmpty() && !extra.startsWith("-Xmx")) args.add(extra);
+            }
+        }
         if (metadata.has("arguments") && metadata.getAsJsonObject("arguments").has("jvm"))
             expand(metadata.getAsJsonObject("arguments").getAsJsonArray("jvm"), values, features, args);
         else {
@@ -389,6 +401,10 @@ public class MinecraftLauncher {
             args.add("--server"); args.add(request.serverHost); args.add("--port"); args.add(Integer.toString(request.serverPort));
         }
         if (request.fullscreen && !args.contains("--fullscreen")) args.add("--fullscreen");
+        else if (!request.fullscreen && request.windowWidth > 0 && request.windowHeight > 0) {
+            if (!args.contains("--width")) { args.add("--width"); args.add(Integer.toString(request.windowWidth)); }
+            if (!args.contains("--height")) { args.add("--height"); args.add(Integer.toString(request.windowHeight)); }
+        }
         return args;
     }
     private static boolean supportsQuickPlay(JsonObject metadata, String placeholder) {

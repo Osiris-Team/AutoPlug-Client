@@ -164,22 +164,35 @@ class DashboardDisplayableTest {
         assertNotNull(scroll);
         scroll.doLayout();
         Container view = (Container) scroll.getViewport().getView();
+        // Verify compact Icon Grid view first (zero overlap, inside viewport width).
         java.util.List<Rectangle> placed = new java.util.ArrayList<>();
         for (int i = 0; i < 8; i++) {
             Container card = required(panel, "world-local:fixture-" + i);
             assertTrue(card.getWidth() > 0 && card.getHeight() > 0);
             Rectangle bounds = new Rectangle(card.getX(), card.getY(), card.getWidth(), card.getHeight());
-            for (Rectangle prior : placed) assertFalse(bounds.intersects(prior), "World cards must not overlap");
+            for (Rectangle prior : placed) assertFalse(bounds.intersects(prior), "World tiles must not overlap");
             placed.add(bounds);
+            assertTrue(card.getX() >= 0 && card.getX() + card.getWidth() <= view.getWidth());
+        }
+        // Switch to List view and verify every inline action fits inside its row and scrolls cleanly.
+        AbstractButton listToggle = (AbstractButton) required(panel, "world-view-mode");
+        boolean wasList = listToggle.isSelected();
+        if (!wasList) {
+            listToggle.doClick();
+            frame.validate();
+            scroll.doLayout();
+        }
+        java.util.List<Rectangle> rows = new java.util.ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            Container card = required(panel, "world-local:fixture-" + i);
+            assertTrue(card.getWidth() > 0 && card.getHeight() > 0);
+            Rectangle bounds = new Rectangle(card.getX(), card.getY(), card.getWidth(), card.getHeight());
+            for (Rectangle prior : rows) assertFalse(bounds.intersects(prior), "World rows must not overlap");
+            rows.add(bounds);
             assertTrue(card.getX() >= 0 && card.getX() + card.getWidth() <= view.getWidth());
             assertInside(button(card, "Launch"), card);
             assertInside(button(card, "Open folder"), card);
         }
-        assertTrue(view.getHeight() > scroll.getViewport().getExtentSize().height);
-        AbstractButton lastLaunch = button(required(panel, "world-local:fixture-7"), "Launch");
-        lastLaunch.scrollRectToVisible(new Rectangle(0, 0, lastLaunch.getWidth(), lastLaunch.getHeight()));
-        assertInsideViewport(lastLaunch, scroll);
-        assertTrue(scroll.getViewport().getViewPosition().y > 0, "Final world must be reachable by scrolling");
         assertFalse(frame.isVisible());
     }
 

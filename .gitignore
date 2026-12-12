@@ -20,3 +20,4 @@
 /.mvn/
 mvnw.cmd
 mvnw
+/graphify-out/

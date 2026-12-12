@@ -3,6 +3,8 @@ package com.osiris.autoplug.client.launcher;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import okhttp3.FormBody;
 import okhttp3.MediaType;
 import okhttp3.Request;
@@ -10,18 +12,70 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
 import java.time.Instant;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Microsoft device authorization and the Xbox-to-Minecraft token exchange. No application ID is borrowed. */
+/**
+ * Microsoft OAuth 2.0 authentication (PKCE localhost loopback primary + device-code fallback)
+ * and the Xbox-to-Minecraft token exchange. No application ID is borrowed.
+ */
 public class MicrosoftAccountService {
     private static final String AUTHORITY = "https://login.microsoftonline.com/consumers/oauth2/v2.0/";
     private static final String SCOPES = "XboxLive.signin offline_access";
     private static final MediaType JSON = MediaType.parse("application/json");
+    private static final SecureRandom RANDOM = new SecureRandom();
     interface Transport { JsonObject execute(Request request, boolean allowError) throws IOException; }
     private final Transport transport;
     public MicrosoftAccountService() { this(MicrosoftAccountService::execute); }
     MicrosoftAccountService(Transport transport) { this.transport = transport; }
+
+    public static final class LoopbackLogin implements AutoCloseable {
+        public final String authorizationUrl;
+        public final String redirectUri;
+        public final String state;
+        public final int port;
+        private final String clientId;
+        private final String codeVerifier;
+        private final HttpServer server;
+        private final CompletableFuture<String> codeFuture;
+        private final AtomicBoolean closed = new AtomicBoolean(false);
+
+        LoopbackLogin(String clientId, String authorizationUrl, String redirectUri, String state,
+                      String codeVerifier, int port, HttpServer server, CompletableFuture<String> codeFuture) {
+            this.clientId = clientId;
+            this.authorizationUrl = authorizationUrl;
+            this.redirectUri = redirectUri;
+            this.state = state;
+            this.codeVerifier = codeVerifier;
+            this.port = port;
+            this.server = server;
+            this.codeFuture = codeFuture;
+        }
+
+        @Override public void close() {
+            if (closed.compareAndSet(false, true)) {
+                try { server.stop(0); } catch (RuntimeException ignored) { }
+                codeFuture.cancel(true);
+            }
+        }
+    }
 
     public static final class DeviceLogin {
         public final String userCode;
@@ -42,12 +96,163 @@ public class MicrosoftAccountService {
         }
     }
 
+    public LoopbackLogin beginLoopbackLogin(String clientId) throws IOException {
+        validateClientId(clientId);
+        String codeVerifier = randomBase64Url(32);
+        String codeChallenge = pkceS256(codeVerifier);
+        String expectedState = randomBase64Url(24);
+        CompletableFuture<String> codeFuture = new CompletableFuture<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        int port = server.getAddress().getPort();
+        String redirectUri = "http://127.0.0.1:" + port + "/callback";
+        server.createContext("/callback", exchange -> handleLoopbackCallback(exchange, expectedState, codeFuture));
+        server.setExecutor(null);
+        server.start();
+        String authUrl = AUTHORITY + "authorize"
+                + "?client_id=" + urlEncode(clientId)
+                + "&response_type=code"
+                + "&redirect_uri=" + urlEncode(redirectUri)
+                + "&response_mode=query"
+                + "&scope=" + urlEncode(SCOPES)
+                + "&state=" + urlEncode(expectedState)
+                + "&code_challenge=" + urlEncode(codeChallenge)
+                + "&code_challenge_method=S256"
+                + "&prompt=select_account";
+        return new LoopbackLogin(clientId, authUrl, redirectUri, expectedState, codeVerifier, port, server, codeFuture);
+    }
+
+    /** Run on a worker thread. Interrupting the worker cancels waiting and stops the loopback listener. */
+    public MinecraftAccount completeLoopbackLogin(LoopbackLogin login) throws IOException, InterruptedException {
+        return completeLoopbackLogin(login, 300);
+    }
+
+    public MinecraftAccount completeLoopbackLogin(LoopbackLogin login, long timeoutSeconds) throws IOException, InterruptedException {
+        Objects.requireNonNull(login, "login");
+        try {
+            String code = login.codeFuture.get(Math.max(1L, timeoutSeconds), TimeUnit.SECONDS);
+            JsonObject result = post(AUTHORITY + "token", new FormBody.Builder()
+                    .add("client_id", login.clientId)
+                    .add("grant_type", "authorization_code")
+                    .add("code", code)
+                    .add("redirect_uri", login.redirectUri)
+                    .add("code_verifier", login.codeVerifier)
+                    .add("scope", SCOPES)
+                    .build(), false);
+            return exchange(login.clientId, result);
+        } catch (TimeoutException e) {
+            throw new IOException("Microsoft sign-in timed out. Start sign-in again.");
+        } catch (ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException) throw (IOException) cause;
+            throw new IOException(cause == null ? "Microsoft sign-in failed." : cause.getMessage(), cause);
+        } finally {
+            login.close();
+        }
+    }
+
     public DeviceLogin beginLogin(String clientId) throws IOException {
-        if (clientId == null || !clientId.matches("[A-Za-z0-9-]{8,128}"))
-            throw new IllegalArgumentException("Configure AutoPlug's registered Microsoft public application client ID first.");
+        validateClientId(clientId);
         JsonObject response = post(AUTHORITY + "devicecode", new FormBody.Builder()
                 .add("client_id", clientId).add("scope", SCOPES).build(), false);
         return new DeviceLogin(clientId, response);
+    }
+
+    private static void validateClientId(String clientId) {
+        if (clientId == null || !clientId.matches("[A-Za-z0-9-]{8,128}"))
+            throw new IllegalArgumentException("Configure AutoPlug's registered Microsoft public application client ID first.");
+    }
+
+    private static void handleLoopbackCallback(HttpExchange exchange, String expectedState, CompletableFuture<String> codeFuture) throws IOException {
+        try {
+            if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+                writeHtml(exchange, 405, "Method Not Allowed", "Invalid request method.");
+                return;
+            }
+            Map<String, String> params = parseQuery(exchange.getRequestURI().getRawQuery());
+            String state = params.getOrDefault("state", "");
+            boolean stateValid = MessageDigest.isEqual(
+                    expectedState.getBytes(StandardCharsets.UTF_8),
+                    state.getBytes(StandardCharsets.UTF_8));
+            if (!stateValid) {
+                writeHtml(exchange, 400, "Sign-in could not be verified",
+                        "The security token did not match this AutoPlug sign-in attempt. Please close this tab and try again.");
+                return;
+            }
+            String error = params.getOrDefault("error", "");
+            if (!error.isEmpty()) {
+                writeHtml(exchange, 200, "Sign-in cancelled",
+                        "Microsoft sign-in was not completed. You can close this browser tab and return to AutoPlug.");
+                codeFuture.completeExceptionally(authError(error));
+                return;
+            }
+            String code = params.getOrDefault("code", "");
+            if (code.isEmpty()) {
+                writeHtml(exchange, 400, "Missing authorization code",
+                        "Microsoft did not return a sign-in code. Please close this tab and try again in AutoPlug.");
+                codeFuture.completeExceptionally(new IOException("Microsoft did not return an authorization code."));
+                return;
+            }
+            writeHtml(exchange, 200, "Signed in to AutoPlug!",
+                    "Authentication succeeded. You can close this browser tab and return to AutoPlug.");
+            codeFuture.complete(code);
+        } finally {
+            exchange.close();
+        }
+    }
+
+    private static void writeHtml(HttpExchange exchange, int status, String heading, String body) throws IOException {
+        String html = "<!doctype html><html><head><meta charset='utf-8'><title>AutoPlug Sign-In</title>"
+                + "<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
+                + "background:#111419;color:#e6edf3;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;}"
+                + ".card{background:#191e26;border:1px solid #2b3240;border-radius:12px;padding:28px 34px;max-width:420px;text-align:center;"
+                + "box-shadow:0 12px 32px rgba(0,0,0,.45);}h1{font-size:20px;margin:0 0 10px;}p{color:#9ca7b8;font-size:14px;line-height:1.5;margin:0;}</style>"
+                + "</head><body><div class='card'><h1>" + escapeHtml(heading) + "</h1><p>" + escapeHtml(body) + "</p></div></body></html>";
+        byte[] bytes = html.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
+
+    private static String escapeHtml(String text) {
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    static Map<String, String> parseQuery(String rawQuery) {
+        Map<String, String> map = new LinkedHashMap<>();
+        if (rawQuery == null || rawQuery.isEmpty()) return map;
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            String k = eq >= 0 ? pair.substring(0, eq) : pair;
+            String v = eq >= 0 ? pair.substring(eq + 1) : "";
+            try {
+                map.put(URLDecoder.decode(k, "UTF-8"), URLDecoder.decode(v, "UTF-8"));
+            } catch (Exception ignored) { }
+        }
+        return map;
+    }
+
+    static String pkceS256(String verifier) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private static String randomBase64Url(int byteCount) {
+        byte[] bytes = new byte[byteCount];
+        RANDOM.nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private static String urlEncode(String value) {
+        try { return URLEncoder.encode(value, "UTF-8"); }
+        catch (Exception e) { throw new IllegalStateException(e); }
     }
 
     /** Run on a worker thread. Interrupting the worker cancels polling. */

@@ -12,6 +12,17 @@ public class Profile {
     /** A bundled recipe is installed once; later user edits are never re-seeded. */
     public String builtinPreset;
     public boolean builtinPresetInstalled;
+    /** Optional per-profile runtime overrides (0 or null/empty = inherit global Settings). */
+    public int maxMemoryMb;
+    public String jvmArgs;
+    public int windowWidth;
+    public int windowHeight;
+    public String javaPath;
+    public String preLaunchCommand;
+    public String postExitCommand;
+    /** Cumulative playtime in seconds and last launch timestamp (epoch millis). */
+    public long playtimeSeconds;
+    public long lastPlayedAt;
     private transient Path directory;
 
     public String getId() { return id; }

@@ -17,6 +17,7 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         public SettingsInfo settings = new SettingsInfo();
         public String offlineName = "Player", selectedAccount = "";
         public Map<String, String> launchChoices = new LinkedHashMap<>();
+        public Map<String, Long> worldPlaytimeSeconds = new LinkedHashMap<>();
     }
     private final Path root;
     private final Consumer<String> progress;
@@ -34,10 +35,14 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
     private final MicrosoftAccountService microsoft = new MicrosoftAccountService();
     private final Map<String, Process> clients = new ConcurrentHashMap<>();
     private final Map<String, Process> localClients = new ConcurrentHashMap<>();
+    private final Map<String, Long> clientStartedAt = new ConcurrentHashMap<>();
+    private final Map<String, Long> localWorldStartedAt = new ConcurrentHashMap<>();
+    private final Map<String, Long> onlineWorldStartedAt = new ConcurrentHashMap<>();
     private final Map<String, ProfileUpdates.Plan> plans = new ConcurrentHashMap<>();
     private final JsonFiles json = new JsonFiles();
     private State state;
     private volatile MinecraftAccount account;
+    private boolean explicitOffline;
     // World preparation and its client callback run on the requesting worker. Keep
     // its identity stable if a settings worker switches accounts during installation.
     private final ThreadLocal<MinecraftAccount> worldAccount = new ThreadLocal<>();
@@ -64,9 +69,17 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         state = Files.exists(this.root.resolve("settings.json")) ? json.read(this.root.resolve("settings.json"), State.class) : new State();
         if (state.settings == null) state.settings = new SettingsInfo();
         if (state.launchChoices == null) state.launchChoices = new LinkedHashMap<>();
+        if (state.worldPlaytimeSeconds == null) state.worldPlaytimeSeconds = new LinkedHashMap<>();
         if (state.settings.javaPaths == null) state.settings.javaPaths = new LinkedHashMap<>();
         account = MinecraftAccount.offline(state.offlineName == null ? "Player" : state.offlineName);
-        if (state.settings.rememberAccount) for (MinecraftAccount saved : accounts.list()) if (saved.uuid.equals(state.selectedAccount)) account = saved;
+        explicitOffline = state.offlineName != null && !state.offlineName.isEmpty() && !"Player".equals(state.offlineName);
+        if (state.settings.rememberAccount) {
+            List<MinecraftAccount> savedAccounts = accounts.list();
+            for (MinecraftAccount saved : savedAccounts) if (saved.uuid.equals(state.selectedAccount)) { account = saved; explicitOffline = false; }
+            if (account.offline && !explicitOffline) {
+                for (MinecraftAccount saved : savedAccounts) if (!saved.offline) { account = saved; state.selectedAccount = saved.uuid; break; }
+            }
+        }
         if (!state.settings.rememberAccount) forgetStoredAccounts();
         applyRuntimeSettings(state.settings);
         servers = new ServerBrowserService(this.root.resolve("servers.json"), minecraftDirectory.resolve("servers.dat"));
@@ -82,6 +95,7 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         ensureDefaultProfiles("");
     }
     public Path getRoot() { return root; }
+    @Override public Path dataDirectory() { return root; }
     public ProfileStore getProfiles() { return profiles; }
     public WorldService getWorldService() { return worldService; }
     public ServerBrowserService getServers() { return servers; }
@@ -206,21 +220,22 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         LocalWorld world = worlds.getLocal(id, localWorlds);
         String selected = localWorlds.launchVersion(world, version);
         Profile chosen = profileId == null || profileId.isEmpty() ? profiles.ensureDefault(selected, ProfileType.MODS) : profiles.get(profileId);
-        if (!chosen.type.isClient() || chosen.template || chosen.migrationPending || !"VANILLA".equals(chosen.loader) || !selected.equals(chosen.gameVersion))
-            throw new IOException("Existing local saves require a ready Vanilla profile with exactly the save's selected version.");
+        if (!chosen.type.isClient() || chosen.template || chosen.migrationPending || !selected.equals(chosen.gameVersion))
+            throw new IOException("Local saves require a ready client profile matching version " + selected + ".");
         // All standard saves share one game directory and its settings/native files.
         // Retain one lease for that directory until the child exits, including preparation failures.
         ProfileLease lease = new ProfileLease(world.gameDirectory);
         try {
+            fabricDefaults.prepare(chosen, progress);
+            runHookCommand("Pre-launch", chosen.preLaunchCommand, world.gameDirectory);
             MinecraftAccount current = currentAccount();
-            PreparedLaunch prepared = launcher.prepare(new LaunchRequest(world.gameDirectory, selected, "VANILLA", null,
-                    current, null, 0, world.saveName(), state.settings.fullscreen), progress);
+            PreparedLaunch prepared = launcher.prepare(buildLaunchRequest(chosen, world.gameDirectory, selected, current, null, 0, world.saveName()), progress);
             LocalWorld fresh = worlds.getLocal(id, localWorlds);
             if (!fresh.gameVersion.equals(world.gameVersion) || fresh.modded != world.modded)
                 throw new IOException("The save's version metadata changed while preparing Minecraft. Refresh and select it again.");
             localWorlds.launchVersion(fresh, selected);
             LocalWorld owned = worlds.registerLocal(fresh);
-            Process process = launcher.launch(prepared); trackLocalClient(owned.id, process, lease);
+            Process process = launcher.launch(prepared); trackLocalClient(owned.id, chosen.id, chosen.postExitCommand, world.gameDirectory, process, lease);
             try { rememberProfile("world:" + id, chosen.id); }
             catch (IOException e) { progress.accept("Minecraft started, but the launch choice could not be saved: " + e.getMessage()); }
             if (prepared.arguments.contains("--quickPlaySingleplayer"))
@@ -230,11 +245,23 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
     }
     /** Existing saves must be closed from Minecraft so its integrated server can save normally. */
     void trackLocalClient(String id, Process process, ProfileLease lease) {
+        trackLocalClient(id, null, null, null, process, lease);
+    }
+    private void trackLocalClient(String id, String profileId, String postExitCmd, Path workDir, Process process, ProfileLease lease) {
+        long startedAt = System.currentTimeMillis();
         localClients.put(id, process);
+        localWorldStartedAt.put(id, startedAt);
         process.onExit().thenRun(() -> {
             localClients.remove(id, process);
+            Long start = localWorldStartedAt.remove(id);
+            long elapsedSec = start == null ? 0L : Math.max(1L, (System.currentTimeMillis() - start) / 1000L);
+            if (elapsedSec > 0L) {
+                recordWorldPlaytime(id, elapsedSec);
+                if (profileId != null && !profileId.isEmpty()) recordProfilePlaytime(profileId, elapsedSec);
+            }
             try { lease.close(); }
             catch (IOException e) { progress.accept("Could not release local Minecraft lock: " + e.getMessage()); }
+            runHookCommandAsync("Post-exit", postExitCmd, workDir);
         });
     }
     @Override public WorldInfo createWorld(String name, String serverProfileId, String clientProfileId) throws Exception {
@@ -259,6 +286,7 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         worldAccount.set(current);
         try {
             WorldSession session = worldService.launch(id, share, !current.offline);
+            onlineWorldStartedAt.put(id, System.currentTimeMillis());
             progress.accept("World ready on localhost:" + session.getPort());
             if (share) progress.accept(session.getShareResult().getMessage());
         } finally { worldAccount.remove(); }
@@ -295,9 +323,60 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
     }
     @Override public String serverLog(String id) throws Exception { return worldService.serverLog(id); }
     @Override public void serverCommand(String id, String command) throws Exception { worldService.serverCommand(id, command); }
-    @Override public void stopWorld(String id) { worldService.stopWorld(id); }
-    @Override public void restartWorld(String id) throws Exception { worldService.restartWorld(id); }
+    @Override public void stopWorld(String id) {
+        Long started = onlineWorldStartedAt.remove(id);
+        if (started != null) {
+            long elapsed = Math.max(1L, (System.currentTimeMillis() - started) / 1000L);
+            recordWorldPlaytime(id, elapsed);
+        }
+        worldService.stopWorld(id);
+    }
+    @Override public void restartWorld(String id) throws Exception {
+        worldService.restartWorld(id);
+        onlineWorldStartedAt.put(id, System.currentTimeMillis());
+    }
     @Override public void launchProfile(String id, String host, int port) throws Exception { launchClient(id, host, port); }
+    @Override public void stopProfile(String id) throws Exception {
+        Process p = clients.get(id);
+        if (p != null && p.isAlive()) {
+            p.destroy();
+            progress.accept("Sent stop signal to running Minecraft instance.");
+        }
+    }
+    @Override public void saveProfileOverrides(String profileId, ProfileOverrides overrides) throws Exception {
+        requireIdle(profileId);
+        Profile p = profiles.get(profileId);
+        ProfileOverrides o = overrides == null ? new ProfileOverrides() : overrides;
+        if (o.maxMemoryMb > 0 && (o.maxMemoryMb < 512 || o.maxMemoryMb > 65536))
+            throw new IOException("Profile RAM must be 0 (global) or between 512 and 65536 MiB.");
+        if (o.windowWidth > 0 && (o.windowWidth < 320 || o.windowWidth > 7680))
+            throw new IOException("Profile window width must be 0 (global) or between 320 and 7680.");
+        if (o.windowHeight > 0 && (o.windowHeight < 240 || o.windowHeight > 4320))
+            throw new IOException("Profile window height must be 0 (global) or between 240 and 4320.");
+        if (o.javaPath != null && !o.javaPath.trim().isEmpty() && !Files.isRegularFile(Paths.get(o.javaPath.trim())))
+            throw new IOException("Custom Java path does not exist: " + o.javaPath.trim());
+        try (ProfileLease ignored = new ProfileLease(p.getDirectory())) {
+            p.maxMemoryMb = o.maxMemoryMb;
+            p.jvmArgs = o.jvmArgs == null ? "" : o.jvmArgs.trim();
+            p.windowWidth = o.windowWidth;
+            p.windowHeight = o.windowHeight;
+            p.javaPath = o.javaPath == null ? "" : o.javaPath.trim();
+            p.preLaunchCommand = o.preLaunchCommand == null ? "" : o.preLaunchCommand.trim();
+            p.postExitCommand = o.postExitCommand == null ? "" : o.postExitCommand.trim();
+            profiles.save(p);
+        }
+    }
+    private LaunchRequest buildLaunchRequest(Profile profile, Path gameDir, String gameVersion, MinecraftAccount current,
+                                             String host, int port, String singleplayerWorld) {
+        int ram = profile.maxMemoryMb > 0 ? profile.maxMemoryMb : state.settings.maxMemoryMb;
+        String jvm = (profile.jvmArgs != null && !profile.jvmArgs.trim().isEmpty()) ? profile.jvmArgs : state.settings.jvmArgs;
+        int winW = profile.windowWidth > 0 ? profile.windowWidth : state.settings.windowWidth;
+        int winH = profile.windowHeight > 0 ? profile.windowHeight : state.settings.windowHeight;
+        Path customJava = (profile.javaPath != null && !profile.javaPath.trim().isEmpty()) ? Paths.get(profile.javaPath.trim()) : null;
+        return new LaunchRequest(gameDir, gameVersion, profile.loader, profile.loaderVersion,
+                current, host, port, singleplayerWorld, state.settings.fullscreen,
+                ram, jvm, winW, winH, customJava);
+    }
     private Process launchClient(String id, String host, int port) throws Exception {
         if (id == null || id.trim().isEmpty()) {
             synchronized (this) { Profile selected = selectedDefault(); id = selected == null ? ensureDefaultProfiles("").id : selected.id; }
@@ -309,14 +388,77 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         ProfileLease lease = new ProfileLease(profile.getDirectory());
         try {
             fabricDefaults.prepare(profile, progress);
+            runHookCommand("Pre-launch", profile.preLaunchCommand, profile.getDirectory());
             MinecraftAccount current = worldAccount.get();
             if (current == null) current = currentAccount();
             else if (current.needsRefresh()) current = microsoft.refresh(current);
-            PreparedLaunch prepared = launcher.prepare(new LaunchRequest(profile.getDirectory(), profile.gameVersion, profile.loader, profile.loaderVersion, current, host, port, state.settings.fullscreen), progress);
-            Process process = launcher.launch(prepared); clients.put(profile.id, process);
-            process.onExit().thenRun(() -> { clients.remove(profile.id, process); try { lease.close(); } catch (IOException e) { progress.accept("Could not release profile lock: " + e.getMessage()); } });
+            PreparedLaunch prepared = launcher.prepare(buildLaunchRequest(profile, profile.getDirectory(), profile.gameVersion, current, host, port, null), progress);
+            Process process = launcher.launch(prepared);
+            long startedAt = System.currentTimeMillis();
+            clients.put(profile.id, process);
+            clientStartedAt.put(profile.id, startedAt);
+            String postExit = profile.postExitCommand;
+            Path workDir = profile.getDirectory();
+            process.onExit().thenRun(() -> {
+                clients.remove(profile.id, process);
+                Long started = clientStartedAt.remove(profile.id);
+                long elapsedSec = started == null ? 0L : Math.max(1L, (System.currentTimeMillis() - started) / 1000L);
+                try { lease.close(); } catch (IOException e) { progress.accept("Could not release profile lock: " + e.getMessage()); }
+                if (elapsedSec > 0L) recordProfilePlaytime(profile.id, elapsedSec);
+                runHookCommandAsync("Post-exit", postExit, workDir);
+            });
             return process;
         } catch (Exception e) { lease.close(); throw e; }
+    }
+    private void runHookCommand(String label, String command, Path workDir) throws IOException {
+        if (command == null || command.trim().isEmpty()) return;
+        progress.accept(label + " hook: " + command.trim());
+        boolean isWindows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+        ProcessBuilder pb = isWindows
+                ? new ProcessBuilder("cmd.exe", "/c", command.trim())
+                : new ProcessBuilder("sh", "-c", command.trim());
+        if (workDir != null && Files.isDirectory(workDir)) pb.directory(workDir.toFile());
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+        try {
+            boolean done = p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS);
+            if (!done) {
+                p.destroyForcibly();
+                throw new IOException(label + " hook timed out after 30 seconds.");
+            }
+            if (p.exitValue() != 0) {
+                throw new IOException(label + " hook exited with code " + p.exitValue() + ".");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            p.destroyForcibly();
+            throw new IOException(label + " hook interrupted.");
+        }
+    }
+    private void runHookCommandAsync(String label, String command, Path workDir) {
+        if (command == null || command.trim().isEmpty()) return;
+        Thread t = new Thread(() -> {
+            try { runHookCommand(label, command, workDir); }
+            catch (IOException e) { progress.accept(label + " hook failed: " + e.getMessage()); }
+        }, "AutoPlug-Profile-Hook");
+        t.setDaemon(true);
+        t.start();
+    }
+    private synchronized void recordProfilePlaytime(String profileId, long elapsedSeconds) {
+        try {
+            Profile p = profiles.get(profileId);
+            p.playtimeSeconds = Math.max(0L, p.playtimeSeconds) + elapsedSeconds;
+            p.lastPlayedAt = System.currentTimeMillis();
+            profiles.save(p);
+        } catch (IOException ignored) { }
+    }
+    private synchronized void recordWorldPlaytime(String worldId, long elapsedSeconds) {
+        try {
+            if (state.worldPlaytimeSeconds == null) state.worldPlaytimeSeconds = new LinkedHashMap<>();
+            long prev = state.worldPlaytimeSeconds.getOrDefault(worldId, 0L);
+            state.worldPlaytimeSeconds.put(worldId, Math.max(0L, prev) + elapsedSeconds);
+            saveState();
+        } catch (IOException ignored) { }
     }
     private synchronized MinecraftAccount currentAccount() throws Exception {
         if (account.needsRefresh()) {
@@ -330,10 +472,26 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         copy.java8 = state.settings.java8; copy.java17 = state.settings.java17; copy.java21 = state.settings.java21;
         copy.javaPaths = new LinkedHashMap<>(state.settings.javaPaths); copy.defaultProfile = state.settings.defaultProfile;
         copy.port = state.settings.port; copy.upnp = state.settings.upnp; copy.microsoftClientId = state.settings.microsoftClientId;
-        copy.fullscreen = state.settings.fullscreen; copy.rememberAccount = state.settings.rememberAccount; copy.account = account.username + (account.offline ? " (offline)" : " (Microsoft)"); return copy;
+        copy.fullscreen = state.settings.fullscreen; copy.rememberAccount = state.settings.rememberAccount;
+        copy.keepConfigs = state.settings.keepConfigs;
+        copy.maxMemoryMb = state.settings.maxMemoryMb > 0 ? state.settings.maxMemoryMb : 4096;
+        copy.jvmArgs = state.settings.jvmArgs == null ? "" : state.settings.jvmArgs;
+        copy.windowWidth = state.settings.windowWidth >= 320 ? state.settings.windowWidth : 1280;
+        copy.windowHeight = state.settings.windowHeight >= 240 ? state.settings.windowHeight : 720;
+        copy.onLaunchBehavior = state.settings.onLaunchBehavior == null || state.settings.onLaunchBehavior.isEmpty() ? "Keep open" : state.settings.onLaunchBehavior;
+        copy.autoCheckUpdates = state.settings.autoCheckUpdates;
+        copy.showConsoleOnCrash = state.settings.showConsoleOnCrash;
+        copy.authenticated = !account.offline;
+        copy.activeAccountUuid = account.uuid;
+        copy.account = !account.offline ? (account.username + " (Microsoft)")
+                : (explicitOffline ? (account.username + " (offline)") : "Not signed in");
+        return copy;
     }
     @Override public synchronized void saveSettings(SettingsInfo settings) throws Exception {
         if (settings.port < 1 || settings.port > 65535) throw new IOException("Port must be between 1 and 65535");
+        if (settings.maxMemoryMb < 512 || settings.maxMemoryMb > 65536) settings.maxMemoryMb = 4096;
+        if (settings.windowWidth < 320 || settings.windowWidth > 7680) settings.windowWidth = 1280;
+        if (settings.windowHeight < 240 || settings.windowHeight > 4320) settings.windowHeight = 720;
         if (settings.defaultProfile != null && !settings.defaultProfile.isEmpty()) profiles.get(settings.defaultProfile);
         for (Integer major : state.settings.javaPaths.keySet()) runtimes.setRuntime(major, null);
         applyRuntimeSettings(settings);
@@ -352,42 +510,145 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         }
     }
     @Override public void signInMicrosoft(Consumer<String> instructions) throws Exception {
+        signInMicrosoft(instructions, false);
+    }
+    @Override public void signInMicrosoft(Consumer<String> instructions, boolean useDeviceCode) throws Exception {
         String clientId; synchronized (this) { clientId = state.settings.microsoftClientId; }
-        MicrosoftAccountService.DeviceLogin device = microsoft.beginLogin(clientId); instructions.accept(device.message);
-        MinecraftAccount signedIn = microsoft.completeLogin(device);
+        MinecraftAccount signedIn;
+        if (!useDeviceCode) {
+            MicrosoftAccountService.LoopbackLogin loopback = null;
+            try {
+                loopback = microsoft.beginLoopbackLogin(clientId);
+            } catch (IOException bindFailure) {
+                progress.accept("Localhost browser sign-in unavailable (" + bindFailure.getMessage() + "); falling back to one-time code.");
+            }
+            if (loopback != null) {
+                try {
+                    instructions.accept("LOOPBACK_URL:" + loopback.authorizationUrl);
+                    signedIn = microsoft.completeLoopbackLogin(loopback);
+                } finally {
+                    loopback.close();
+                }
+            } else {
+                MicrosoftAccountService.DeviceLogin device = microsoft.beginLogin(clientId);
+                instructions.accept(device.message);
+                signedIn = microsoft.completeLogin(device);
+            }
+        } else {
+            MicrosoftAccountService.DeviceLogin device = microsoft.beginLogin(clientId);
+            instructions.accept(device.message);
+            signedIn = microsoft.completeLogin(device);
+        }
         synchronized (this) {
-            account = signedIn; state.selectedAccount = account.uuid;
+            account = signedIn; explicitOffline = false; state.selectedAccount = account.uuid;
             if (state.settings.rememberAccount) accounts.save(account);
             saveState();
         }
         instructions.accept("Signed in as " + signedIn.username);
     }
+    @Override public synchronized List<AccountInfo> accounts() throws Exception {
+        List<AccountInfo> result = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        if (state.settings.rememberAccount) {
+            for (MinecraftAccount saved : accounts.list()) {
+                boolean active = !account.offline && saved.uuid.equals(account.uuid);
+                result.add(new AccountInfo(saved.username, saved.uuid, saved.offline, active));
+                seen.add(saved.uuid);
+            }
+        }
+        if (!account.offline && !seen.contains(account.uuid)) {
+            result.add(new AccountInfo(account.username, account.uuid, false, true));
+        } else if (account.offline && explicitOffline) {
+            result.add(new AccountInfo(account.username, account.uuid, true, true));
+        }
+        return result;
+    }
+    @Override public synchronized void selectAccount(String uuid) throws Exception {
+        if (uuid == null || uuid.trim().isEmpty()) throw new IOException("Choose an account to switch to.");
+        String clean = uuid.replace("-", "").trim();
+        for (MinecraftAccount saved : accounts.list()) {
+            if (saved.uuid.equalsIgnoreCase(clean)) {
+                account = saved;
+                explicitOffline = saved.offline;
+                state.selectedAccount = saved.uuid;
+                saveState();
+                return;
+            }
+        }
+        throw new IOException("That saved Microsoft account could not be found.");
+    }
+    @Override public synchronized void removeAccount(String uuid) throws Exception {
+        if (uuid == null || uuid.trim().isEmpty()) return;
+        String clean = uuid.replace("-", "").trim();
+        accounts.remove(clean);
+        if (!account.offline && account.uuid.equalsIgnoreCase(clean)) {
+            List<MinecraftAccount> remaining = accounts.list();
+            MinecraftAccount fallback = null;
+            for (MinecraftAccount saved : remaining) {
+                if (!saved.offline) { fallback = saved; break; }
+            }
+            if (fallback != null) {
+                account = fallback;
+                explicitOffline = false;
+                state.selectedAccount = fallback.uuid;
+            } else {
+                account = MinecraftAccount.offline("Player");
+                explicitOffline = false;
+                state.selectedAccount = "";
+            }
+            saveState();
+        }
+    }
+    @Override public synchronized void signOut() throws Exception {
+        account = MinecraftAccount.offline("Player");
+        explicitOffline = false;
+        state.selectedAccount = "";
+        state.offlineName = "Player";
+        forgetStoredAccounts();
+        saveState();
+    }
     @Override public synchronized void useOfflineAccount(String name) throws Exception {
-        account = MinecraftAccount.offline(name); state.offlineName = name; state.selectedAccount = ""; saveState();
+        account = MinecraftAccount.offline(name); explicitOffline = true; state.offlineName = name; state.selectedAccount = ""; saveState();
     }
     private void saveState() throws IOException { json.write(root.resolve("settings.json"), state); }
     private void forgetStoredAccounts() throws IOException { for (MinecraftAccount saved : accounts.list()) accounts.remove(saved.uuid); }
     private void requireIdle(String id) throws IOException {
         if (clients.containsKey(id) || worldService.isProfileInUse(id)) throw new IOException("Stop the running client/world before changing this profile");
     }
-    private ProfileInfo info(Profile p) { return new ProfileInfo(p.id, p.name, p.gameVersion, p.loader, p.type.name(), p.getDirectory().toString(), p.template, p.migrationSummary == null ? "" : p.migrationSummary, !p.migrationPending); }
+    private ProfileInfo info(Profile p) {
+        Process proc = clients.get(p.id);
+        boolean running = proc != null && proc.isAlive();
+        long startedAt = running ? clientStartedAt.getOrDefault(p.id, 0L) : 0L;
+        ProfileOverrides overrides = new ProfileOverrides(p.maxMemoryMb, p.jvmArgs, p.windowWidth, p.windowHeight,
+                p.javaPath, p.preLaunchCommand, p.postExitCommand);
+        return new ProfileInfo(p.id, p.name, p.gameVersion, p.loader, p.type.name(), p.getDirectory().toString(),
+                p.template, p.migrationSummary == null ? "" : p.migrationSummary, !p.migrationPending,
+                running, startedAt, p.playtimeSeconds, p.lastPlayedAt, overrides);
+    }
     private WorldInfo info(VirtualWorld w) throws IOException {
         boolean running = worldService.activeSessions().stream().anyMatch(s -> s.getWorld().id.equals(w.id));
+        long startedAt = running ? onlineWorldStartedAt.getOrDefault(w.id, 0L) : 0L;
+        long playtime = state.worldPlaytimeSeconds == null ? 0L : state.worldPlaytimeSeconds.getOrDefault(w.id, 0L);
         Path directory = worlds.getDirectory(w.id);
         if (Files.isRegularFile(directory.resolve("world/level.dat"), LinkOption.NOFOLLOW_LINKS)) {
             try {
                 LocalWorld metadata = LocalWorldStore.inspect(w.id, directory.resolve("world"), directory);
                 return new WorldInfo(w.id, w.name, w.serverProfileId, w.clientProfileId, directory.toString(), metadata.icon == null ? w.thumbnail : metadata.icon.toString(), running,
                         false, metadata.gameVersion, metadata.modded, metadata.lastPlayed, metadata.sizeBytes, metadata.sizeComplete,
-                        metadata.dataPacks, metadata.cheats, metadata.hardcore, false);
+                        metadata.dataPacks, metadata.cheats, metadata.hardcore, false, startedAt, playtime);
             } catch (IOException e) { progress.accept("Could not read world details for '" + w.name + "': " + e.getMessage()); }
         }
-        return new WorldInfo(w.id, w.name, w.serverProfileId, w.clientProfileId, directory.toString(), w.thumbnail, running, false, profiles.get(w.serverProfileId).gameVersion);
+        return new WorldInfo(w.id, w.name, w.serverProfileId, w.clientProfileId, directory.toString(), w.thumbnail, running, false, profiles.get(w.serverProfileId).gameVersion)
+                .withRuntime(startedAt, playtime);
     }
     private WorldInfo info(LocalWorld world) {
+        Process proc = localClients.get(world.id);
+        boolean running = proc != null && proc.isAlive();
+        long startedAt = running ? localWorldStartedAt.getOrDefault(world.id, 0L) : 0L;
+        long playtime = state.worldPlaytimeSeconds == null ? 0L : state.worldPlaytimeSeconds.getOrDefault(world.id, 0L);
         return new WorldInfo(world.id, world.name, "", "", world.directory.toString(), world.icon == null ? null : world.icon.toString(),
-                localClients.containsKey(world.id), true, world.gameVersion, world.modded, world.lastPlayed, world.sizeBytes, world.sizeComplete,
-                world.dataPacks, world.cheats, world.hardcore, world.quickPlayEligible);
+                running, true, world.gameVersion, world.modded, world.lastPlayed, world.sizeBytes, world.sizeComplete,
+                world.dataPacks, world.cheats, world.hardcore, world.quickPlayEligible, startedAt, playtime);
     }
     public void waitForSessions() throws InterruptedException {
         while (!clients.isEmpty() || !localClients.isEmpty() || !worldService.activeSessions().isEmpty()) Thread.sleep(250);

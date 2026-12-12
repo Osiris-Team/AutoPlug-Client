@@ -39,6 +39,7 @@ public class ProfileStore {
         validate(p); p.setDirectory(directory(p.id));
         Files.createDirectory(p.getDirectory());
         Files.createDirectories(p.getDirectory().resolve(type.collectionDirectory()));
+        if (type == ProfileType.MIXED) Files.createDirectories(p.getDirectory().resolve("plugins"));
         save(p); return p;
     }
     /** Defaults are version-specific; never retarget or overwrite an existing user profile. */
@@ -118,9 +119,9 @@ public class ProfileStore {
         if (p.name == null || p.name.trim().isEmpty() || p.name.length() > 120 || p.type == null)
             throw new IOException("Profile requires a name and type");
         if (p.gameVersion == null || !p.gameVersion.matches("[A-Za-z0-9_.-]{1,80}")) throw new IOException("Invalid game version");
-        if (p.loader == null || !Arrays.asList("VANILLA", "FABRIC", "QUILT", "FORGE", "NEOFORGE", "PAPER", "SPIGOT", "PURPUR", "BUKKIT", "VELOCITY", "BUNGEE").contains(p.loader))
+        if (p.loader == null || !Arrays.asList("VANILLA", "FABRIC", "QUILT", "FORGE", "NEOFORGE", "PAPER", "SPIGOT", "PURPUR", "BUKKIT", "VELOCITY", "BUNGEE", "MOHIST", "ARCLIGHT", "SPONGE").contains(p.loader))
             throw new IOException("Unsupported loader: " + p.loader);
         if (p.type == ProfileType.MODS && Arrays.asList("PAPER", "SPIGOT", "PURPUR", "BUKKIT", "VELOCITY", "BUNGEE").contains(p.loader))
-            throw new IOException("Server plugin loaders require a plugins profile");
+            throw new IOException("Server plugin loaders require a plugins or mixed profile");
     }
 }

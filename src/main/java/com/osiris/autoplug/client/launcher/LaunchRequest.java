@@ -16,6 +16,11 @@ public final class LaunchRequest {
     public final int serverPort;
     public final String singleplayerWorld;
     public final boolean fullscreen;
+    public final int maxMemoryMb;
+    public final String jvmArgs;
+    public final int windowWidth;
+    public final int windowHeight;
+    public final Path customJavaExecutable;
 
     public LaunchRequest(Path gameDir, String version, String loader, String loaderVersion,
                          MinecraftAccount account, String serverHost, int serverPort) {
@@ -34,6 +39,19 @@ public final class LaunchRequest {
 
     public LaunchRequest(Path gameDir, String version, String loader, String loaderVersion,
                          MinecraftAccount account, String serverHost, int serverPort, String singleplayerWorld, boolean fullscreen) {
+        this(gameDir, version, loader, loaderVersion, account, serverHost, serverPort, singleplayerWorld, fullscreen, 4096, "", 0, 0, null);
+    }
+
+    public LaunchRequest(Path gameDir, String version, String loader, String loaderVersion,
+                         MinecraftAccount account, String serverHost, int serverPort, String singleplayerWorld, boolean fullscreen,
+                         int maxMemoryMb, String jvmArgs, int windowWidth, int windowHeight) {
+        this(gameDir, version, loader, loaderVersion, account, serverHost, serverPort, singleplayerWorld, fullscreen,
+                maxMemoryMb, jvmArgs, windowWidth, windowHeight, null);
+    }
+
+    public LaunchRequest(Path gameDir, String version, String loader, String loaderVersion,
+                         MinecraftAccount account, String serverHost, int serverPort, String singleplayerWorld, boolean fullscreen,
+                         int maxMemoryMb, String jvmArgs, int windowWidth, int windowHeight, Path customJavaExecutable) {
         this.gameDir = Objects.requireNonNull(gameDir, "gameDir").toAbsolutePath().normalize();
         this.version = safeVersion(version);
         this.loader = loader == null ? "VANILLA" : loader.toUpperCase(Locale.ROOT);
@@ -55,6 +73,11 @@ public final class LaunchRequest {
             throw new IllegalArgumentException("Choose either a local world or a multiplayer server.");
         this.singleplayerWorld = singleplayerWorld;
         this.fullscreen = fullscreen;
+        this.maxMemoryMb = Math.max(512, Math.min(65536, maxMemoryMb <= 0 ? 4096 : maxMemoryMb));
+        this.jvmArgs = jvmArgs == null ? "" : jvmArgs.replaceAll("[\\r\\n\\t]+", " ").trim();
+        this.windowWidth = windowWidth >= 320 && windowWidth <= 7680 ? windowWidth : 0;
+        this.windowHeight = windowHeight >= 240 && windowHeight <= 4320 ? windowHeight : 0;
+        this.customJavaExecutable = customJavaExecutable == null ? null : customJavaExecutable.toAbsolutePath().normalize();
     }
 
     static String safeVersion(String value) {

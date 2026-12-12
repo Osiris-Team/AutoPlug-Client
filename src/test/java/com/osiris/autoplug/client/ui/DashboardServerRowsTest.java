@@ -62,7 +62,7 @@ class DashboardServerRowsTest {
         CountDownLatch launched = new CountDownLatch(1); AtomicReference<String> selected = new AtomicReference<>();
         LauncherActions actions = new LauncherActions() {
             @Override public java.util.List<ProfileInfo> profiles() { return Arrays.asList(global, previous); }
-            @Override public SettingsInfo settings() { SettingsInfo result = new SettingsInfo(); result.defaultProfile = global.id; return result; }
+            @Override public SettingsInfo settings() { SettingsInfo result = new SettingsInfo(); result.defaultProfile = global.id; result.authenticated = true; result.account = "Alex (Microsoft)"; return result; }
             @Override public String preferredProfile(String target) { assertEquals("server:remembered.example.invalid", target); return previous.id; }
             @Override public void launchProfile(String id, String host, int port) { selected.set(id); launched.countDown(); }
             @Override public ProfileInfo cloneProfile(String id, String name, String version, String loader) { fail("A compatible remembered profile must not require migration"); return null; }
@@ -182,22 +182,21 @@ class DashboardServerRowsTest {
                 panel.get().displayServers(Collections.singletonList(server), statuses);
                 Container card = find(panel.get(), "server-" + server.address);
                 assertNotNull(card, "card must exist");
-                // Default face is ICON-ONLY: name, status, MOTD, facts and actions are all hidden until hover.
+                // Default face is ICON-ONLY: hover overlay, name, and status are hidden until hover.
+                assertFalse(find(card, "server-hover-overlay").isVisible(), "hover overlay hidden by default");
                 assertFalse(find(card, "select-server-" + server.address).isVisible(), "name hidden by default");
                 assertFalse(find(card, "server-status").isVisible(), "status hidden by default");
-                assertFalse(find(card, "server-message").isVisible(), "MOTD hidden by default");
-                assertFalse(find(card, "server-players").isVisible(), "players hidden by default");
-                // Hovering the card reveals the details.
+                // Hovering the card reveals the inward glass overlay with name & status.
                 card.dispatchEvent(new java.awt.event.MouseEvent(card, java.awt.event.MouseEvent.MOUSE_ENTERED,
                         System.currentTimeMillis(), 0, 5, 5, 0, false));
+                assertTrue(find(card, "server-hover-overlay").isVisible(), "hover overlay revealed on hover");
                 assertTrue(find(card, "select-server-" + server.address).isVisible(), "name revealed on hover");
                 assertTrue(find(card, "server-status").isVisible(), "status revealed on hover");
-                assertTrue(find(card, "server-message").isVisible(), "MOTD revealed on hover");
-                assertTrue(find(card, "server-players").isVisible(), "players revealed on hover");
                 // Leaving hides them again.
                 card.dispatchEvent(new java.awt.event.MouseEvent(card, java.awt.event.MouseEvent.MOUSE_EXITED,
                         System.currentTimeMillis(), 0, 5, 5, 0, false));
-                assertFalse(find(card, "server-message").isVisible(), "MOTD hidden after leave");
+                assertFalse(find(card, "server-hover-overlay").isVisible(), "hover overlay hidden after leave");
+                assertFalse(find(card, "select-server-" + server.address).isVisible(), "name hidden after leave");
             });
         } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
     }
@@ -219,13 +218,16 @@ class DashboardServerRowsTest {
                 panel.get().setSize(900, 700); for (int i = 0; i < 6; i++) layout(panel.get());
                 Container card = find(panel.get(), "server-" + server.address);
                 JLabel icon = (JLabel) find(card, "server-icon");
-                AbstractButton name = (AbstractButton) find(card, "select-server-" + server.address);
-                assertNotNull(icon); assertNotNull(name);
-                Rectangle iconBounds = SwingUtilities.convertRectangle(icon.getParent(), icon.getBounds(), card);
-                Rectangle nameBounds = SwingUtilities.convertRectangle(name.getParent(), name.getBounds(), card);
-                assertTrue(iconBounds.y + iconBounds.height <= nameBounds.y, "icon must sit above the name: icon.bottom=" + (iconBounds.y + iconBounds.height) + " name.y=" + nameBounds.y);
-                int iconCenter = iconBounds.x + iconBounds.width / 2, cardCenter = card.getWidth() / 2;
-                assertTrue(Math.abs(iconCenter - cardCenter) <= 40, "icon must be roughly centered: iconCenter=" + iconCenter + " cardCenter=" + cardCenter);
+                Container overlay = find(card, "server-hover-overlay");
+                assertNotNull(icon); assertNotNull(overlay);
+                // Borderless icon fills the square tile; hover overlay sits strictly inside the tile.
+                assertTrue(icon.getWidth() >= 96 && icon.getHeight() >= 96, "icon fills the tile: " + icon.getSize());
+                assertEquals(card.getWidth(), card.getHeight(), "grid tile is a compact square");
+                card.dispatchEvent(new java.awt.event.MouseEvent(card, java.awt.event.MouseEvent.MOUSE_ENTERED, System.currentTimeMillis(), 0, 5, 5, 0, false));
+                for (int i = 0; i < 3; i++) layout(card);
+                Rectangle overlayBounds = SwingUtilities.convertRectangle(overlay.getParent(), overlay.getBounds(), card);
+                assertTrue(new Rectangle(0, 0, card.getWidth(), card.getHeight()).contains(overlayBounds),
+                        "hover overlay stays strictly inside icon tile: " + overlayBounds);
             });
         } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
     }
@@ -242,25 +244,32 @@ class DashboardServerRowsTest {
             }
             assertTrue(ready[0]);
             SwingUtilities.invokeAndWait(() -> {
-                SavedServer online = new SavedServer("Quiet Cove", "cove.example.invalid");
-                SavedServer offline = new SavedServer("Skyline Survival", "skyline.example.invalid");
+                FlatLightLaf.setup();
+                SavedServer online1 = new SavedServer("Quiet Cove", "cove.example.invalid");
+                SavedServer online2 = new SavedServer("Hypixel SMP", "smp.example.invalid");
+                SavedServer online3 = new SavedServer("Redstone Lab", "redstone.example.invalid");
+                SavedServer online4 = new SavedServer("Create Horizons", "create.example.invalid");
+                SavedServer offline1 = new SavedServer("Skyline Survival", "skyline.example.invalid");
+                SavedServer offline2 = new SavedServer("Old Archive", "archive.example.invalid");
                 Map<String, ServerStatus> statuses = new LinkedHashMap<>();
-                statuses.put(online.address, new ServerStatus(true, "A relaxed place to build and explore.", "1.21.1", 3, 20, 767, 40, "SUCCESS"));
-                statuses.put(offline.address, new ServerStatus(false, "", "", 0, 0, 0, 0, "Connection refused"));
-                panel.get().displayServers(Arrays.asList(online, offline), statuses);
-                panel.get().setSize(1100, 760);
+                statuses.put(online1.address, new ServerStatus(true, "A relaxed place to build and explore.", "Paper 1.21.1", 14, 40, 767, 24, "SUCCESS"));
+                statuses.put(online2.address, new ServerStatus(true, "Survival with friends & custom events.", "Fabric 1.21.1", 32, 100, 767, 38, "SUCCESS"));
+                statuses.put(online3.address, new ServerStatus(true, "Technical redstone testing server.", "Purpur 1.21.1", 5, 20, 767, 19, "SUCCESS"));
+                statuses.put(online4.address, new ServerStatus(true, "Modded Create & trains.", "NeoForge 1.21.1", 8, 30, 767, 45, "SUCCESS"));
+                statuses.put(offline1.address, new ServerStatus(false, "", "", 0, 0, 0, 0, "Connection refused"));
+                statuses.put(offline2.address, new ServerStatus(false, "", "", 0, 0, 0, 0, "Timed out"));
+                panel.get().displayServers(Arrays.asList(online1, online2, online3, online4, offline1, offline2), statuses);
+                panel.get().setSize(1100, 720);
                 for (int i = 0; i < 6; i++) layout(panel.get());
-                java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(1100, 760, java.awt.image.BufferedImage.TYPE_INT_ARGB);
-                java.awt.Graphics2D graphics = image.createGraphics();
-                try { panel.get().paint(graphics); } finally { graphics.dispose(); }
-                java.nio.file.Path out = java.nio.file.Paths.get("target", "server-browser.png");
-                boolean written;
-                try {
-                    java.nio.file.Files.createDirectories(out.getParent());
-                    javax.imageio.ImageIO.write(image, "png", out.toFile());
-                    written = java.nio.file.Files.isRegularFile(out) && java.nio.file.Files.size(out) > 0;
-                } catch (java.io.IOException e) { throw new RuntimeException(e); }
-                assertTrue(written, "preview PNG written");
+                // Simulate hovering the second tile to preview the inward hover scrim
+                Container hovered = find(panel.get(), "server-" + online2.address);
+                hovered.dispatchEvent(new java.awt.event.MouseEvent(hovered, java.awt.event.MouseEvent.MOUSE_ENTERED, System.currentTimeMillis(), 0, 10, 10, 0, false));
+                for (int i = 0; i < 3; i++) layout(panel.get());
+                writePreview(panel.get(), java.nio.file.Paths.get("target", "server-browser.png"));
+                // Also render List View preview
+                ((AbstractButton) find(panel.get(), "server-view-mode")).doClick();
+                for (int i = 0; i < 4; i++) layout(panel.get());
+                writePreview(panel.get(), java.nio.file.Paths.get("target", "server-browser-list.png"));
             });
         } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
     }
@@ -285,14 +294,32 @@ class DashboardServerRowsTest {
                 card.dispatchEvent(new java.awt.event.MouseEvent(card, java.awt.event.MouseEvent.MOUSE_ENTERED, System.currentTimeMillis(), 0, 5, 5, 0, false));
                 for (int i = 0; i < 3; i++) layout(panel.get());
                 assertEquals(before, card.getSize(), "hovering must not change the card size");
-                // Action surface exists (quick actions + More dialog trigger).
+                // Action surface exists via accessible/tooltip labels (quick overlay actions + More dialog trigger).
                 java.util.List<String> labels = new ArrayList<>();
-                for (Component c : buttons(card)) if (c instanceof AbstractButton) labels.add(((AbstractButton) c).getText());
-                for (String expected : new String[]{"Join", "More…"}) assertTrue(labels.contains(expected), "card exposes action: " + expected + " (have " + labels + ")");
+                for (Component c : buttons(card)) if (c instanceof AbstractButton) {
+                    AbstractButton b = (AbstractButton) c;
+                    if (b.getText() != null && !b.getText().isEmpty()) labels.add(b.getText());
+                    if (b.getAccessibleContext().getAccessibleName() != null) labels.add(b.getAccessibleContext().getAccessibleName());
+                }
+                for (String expected : new String[]{"Join", "Ping selected", "More…"}) assertTrue(labels.contains(expected), "card exposes action: " + expected + " (have " + labels + ")");
             });
         } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
     }
 
+    private static void writePreview(JComponent component, java.nio.file.Path out) {
+        BufferedImage image = new BufferedImage(component.getWidth(), component.getHeight(), BufferedImage.TYPE_INT_ARGB);
+        Graphics2D graphics = image.createGraphics();
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            component.paint(graphics);
+        } finally { graphics.dispose(); }
+        try {
+            java.nio.file.Files.createDirectories(out.getParent());
+            javax.imageio.ImageIO.write(image, "png", out.toFile());
+            assertTrue(java.nio.file.Files.isRegularFile(out) && java.nio.file.Files.size(out) > 0, "preview PNG written: " + out);
+        } catch (java.io.IOException e) { throw new RuntimeException(e); }
+    }
     private static void paint(JComponent component) {
         BufferedImage image = new BufferedImage(Math.max(1, component.getWidth()), Math.max(1, component.getHeight()), BufferedImage.TYPE_INT_ARGB);
         Graphics2D graphics = image.createGraphics(); try { component.paint(graphics); } finally { graphics.dispose(); }
