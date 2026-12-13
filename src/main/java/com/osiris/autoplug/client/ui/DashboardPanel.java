@@ -2869,7 +2869,8 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
 
         JPanel identity = settingsGroup("Minecraft account");
         identity.setName("settings-account");
-        identity.add(stackedFields("Current account", account, "Microsoft app client ID", clientId));
+        clientId.putClientProperty("JTextField.placeholderText", "AutoPlug default (" + com.osiris.autoplug.client.launcher.MicrosoftAccountService.DEFAULT_CLIENT_ID.substring(0, 8) + "…)");
+        identity.add(stackedFields("Current account", account, "Microsoft app client ID (optional override)", clientId));
         identity.add(rememberAccount);
         identity.add(Box.createVerticalStrut(4));
         JButton signOutBtn = compactActionButton("Sign out", "close", this::signOutMicrosoft);

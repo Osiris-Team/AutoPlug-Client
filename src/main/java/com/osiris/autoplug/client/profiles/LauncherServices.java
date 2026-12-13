@@ -513,7 +513,8 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         signInMicrosoft(instructions, false);
     }
     @Override public void signInMicrosoft(Consumer<String> instructions, boolean useDeviceCode) throws Exception {
-        String clientId; synchronized (this) { clientId = state.settings.microsoftClientId; }
+        String configuredId; synchronized (this) { configuredId = state.settings.microsoftClientId; }
+        String clientId = MicrosoftAccountService.resolveClientId(configuredId);
         MinecraftAccount signedIn;
         if (!useDeviceCode) {
             MicrosoftAccountService.LoopbackLogin loopback = null;

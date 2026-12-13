@@ -20,6 +20,14 @@ import static org.junit.jupiter.api.Assertions.*;
 class MicrosoftLoopbackAuthTest {
     private static final String TEST_CLIENT_ID = "12345678-1234-1234-1234-123456789abc";
 
+    @Test void defaultAutoPlugClientIdIsBundledAndOverridable() {
+        assertEquals("d6fd3b07-a3b4-401f-afe8-b77ae1ac98e3", MicrosoftAccountService.DEFAULT_CLIENT_ID);
+        assertEquals("custom-id-1234", MicrosoftAccountService.resolveClientId("  custom-id-1234  "));
+        String resolved = MicrosoftAccountService.resolveClientId("");
+        assertNotNull(resolved);
+        assertFalse(resolved.isEmpty());
+    }
+
     @Test void pkceS256MatchesRfc7636Vector() {
         // RFC 7636 Appendix B test vector
         String verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";

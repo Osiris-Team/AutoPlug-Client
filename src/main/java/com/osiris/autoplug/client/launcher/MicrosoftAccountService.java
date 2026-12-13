@@ -37,6 +37,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * and the Xbox-to-Minecraft token exchange. No application ID is borrowed.
  */
 public class MicrosoftAccountService {
+    /** Official registered AutoPlug public Microsoft Entra application client ID. */
+    public static final String DEFAULT_CLIENT_ID = "d6fd3b07-a3b4-401f-afe8-b77ae1ac98e3";
     private static final String AUTHORITY = "https://login.microsoftonline.com/consumers/oauth2/v2.0/";
     private static final String SCOPES = "XboxLive.signin offline_access";
     private static final MediaType JSON = MediaType.parse("application/json");
@@ -45,6 +47,14 @@ public class MicrosoftAccountService {
     private final Transport transport;
     public MicrosoftAccountService() { this(MicrosoftAccountService::execute); }
     MicrosoftAccountService(Transport transport) { this.transport = transport; }
+
+    /** Resolves an explicit client ID, falling back to AUTOPLUG_MS_CLIENT_ID env var and AutoPlug's bundled public ID. */
+    public static String resolveClientId(String configured) {
+        if (configured != null && !configured.trim().isEmpty()) return configured.trim();
+        String env = System.getenv("AUTOPLUG_MS_CLIENT_ID");
+        if (env != null && !env.trim().isEmpty()) return env.trim();
+        return DEFAULT_CLIENT_ID;
+    }
 
     public static final class LoopbackLogin implements AutoCloseable {
         public final String authorizationUrl;

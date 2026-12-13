@@ -229,7 +229,8 @@ public class ServerConsolePanel extends JPanel implements AutoCloseable {
         terminalPane.setSelectionColor(new Color(0x1D4ED8));
         terminalPane.setSelectedTextColor(Color.WHITE);
         terminalPane.setFont(new Font(monoFontFamily, Font.PLAIN, fontSize));
-        terminalPane.setBorder(new EmptyBorder(8, 10, 8, 10));
+        terminalPane.setBorder(new EmptyBorder(4, 8, 4, 8));
+        applyCompactLineSpacing();
 
         terminalScroll = new JScrollPane(terminalPane);
         terminalScroll.getViewport().setBackground(TERM_BG);
@@ -845,11 +846,10 @@ public class ServerConsolePanel extends JPanel implements AutoCloseable {
         diagnosticBanner.setVisible(false);
         String text = rawLog == null ? "" : rawLog;
         if (!text.isEmpty()) {
-            String[] lines = text.split("\\r?\\n", -1);
-            int start = Math.max(0, lines.length - MAX_BUFFER_LINES);
-            for (int i = start; i < lines.length; i++) {
-                String raw = lines[i];
-                if (i == lines.length - 1 && raw.isEmpty()) continue;
+            List<String> lines = normalizeIncomingLines(text);
+            int start = Math.max(0, lines.size() - MAX_BUFFER_LINES);
+            for (int i = start; i < lines.size(); i++) {
+                String raw = lines.get(i);
                 String plain = stripAnsiAndMc(raw);
                 LogLevel level = classifyLevel(plain);
                 boolean isCmd = plain.startsWith("❯ ") || plain.startsWith("> ");
@@ -926,11 +926,26 @@ public class ServerConsolePanel extends JPanel implements AutoCloseable {
         append(rawLine);
     }
 
+    /** Splits multi-line chunks, collapses duplicate/multiple line breaks, and drops empty or whitespace-only lines. */
+    static List<String> normalizeIncomingLines(String text) {
+        if (text == null || text.isEmpty()) return Collections.emptyList();
+        String[] parts = text.split("\\r?\\n|\\r");
+        List<String> result = new ArrayList<>(parts.length);
+        for (String part : parts) {
+            if (part == null || part.isEmpty()) continue;
+            if (stripAnsiAndMc(part).trim().isEmpty()) continue;
+            result.add(part);
+        }
+        return result;
+    }
+
     private void append(String text) {
         if (closed || text == null) return;
-        if (queued.incrementAndGet() > 1500) { queued.decrementAndGet(); return; }
-        if (text.length() > 16384) text = text.substring(0, 16384) + " [line truncated]";
-        pending.add(text);
+        for (String line : normalizeIncomingLines(text)) {
+            if (queued.incrementAndGet() > 1500) { queued.decrementAndGet(); return; }
+            if (line.length() > 16384) line = line.substring(0, 16384) + " [line truncated]";
+            pending.add(line);
+        }
     }
 
     private void drain() {
@@ -984,6 +999,7 @@ public class ServerConsolePanel extends JPanel implements AutoCloseable {
                 insertStyledLine(entry, query);
             }
         }
+        applyCompactLineSpacing();
         trimDocumentIfNeeded();
         if (autoScrollToggle.isSelected()) {
             terminalPane.setCaretPosition(terminalDoc.getLength());
@@ -1047,6 +1063,7 @@ public class ServerConsolePanel extends JPanel implements AutoCloseable {
                 insertStyledLine(entry, query);
             }
         }
+        applyCompactLineSpacing();
         if (autoScrollToggle.isSelected()) {
             terminalPane.setCaretPosition(terminalDoc.getLength());
         }
@@ -1057,12 +1074,28 @@ public class ServerConsolePanel extends JPanel implements AutoCloseable {
         return queryLower.isEmpty() || entry.plain.toLowerCase(Locale.ROOT).contains(queryLower);
     }
 
+    private void applyCompactLineSpacing() {
+        SimpleAttributeSet para = new SimpleAttributeSet();
+        StyleConstants.setLineSpacing(para, -0.12f);
+        StyleConstants.setSpaceAbove(para, 0f);
+        StyleConstants.setSpaceBelow(para, 0f);
+        Style defaultStyle = terminalDoc.getStyle(StyleContext.DEFAULT_STYLE);
+        if (defaultStyle != null) {
+            StyleConstants.setLineSpacing(defaultStyle, -0.12f);
+            StyleConstants.setSpaceAbove(defaultStyle, 0f);
+            StyleConstants.setSpaceBelow(defaultStyle, 0f);
+        }
+        terminalDoc.setParagraphAttributes(0, Math.max(1, terminalDoc.getLength()), para, false);
+    }
+
     private void insertStyledLine(LogEntry entry, String queryLower) {
+        if (terminalDoc.getLength() > 0) {
+            insertPlain("\n", TERM_FG, false, null);
+        }
         List<StyledRun> runs = parseStyledRuns(entry.raw, entry.level, entry.isCommand);
         for (StyledRun run : runs) {
             insertWithSearchHighlight(run.text, run.color, run.bold, queryLower);
         }
-        insertPlain("\n", TERM_FG, false, null);
     }
 
     private void insertWithSearchHighlight(String text, Color fg, boolean bold, String queryLower) {

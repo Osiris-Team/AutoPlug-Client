@@ -138,11 +138,7 @@ final class MicrosoftSignInDialog extends JDialog {
         rememberBox.setSelected(initialRemember);
         rememberBox.setName("ms-remember");
 
-        String resolvedCid = initialClientId != null ? initialClientId.trim() : "";
-        if (resolvedCid.isEmpty()) {
-            String envCid = System.getenv("AUTOPLUG_MS_CLIENT_ID");
-            if (envCid != null && !envCid.trim().isEmpty()) resolvedCid = envCid.trim();
-        }
+        String resolvedCid = com.osiris.autoplug.client.launcher.MicrosoftAccountService.resolveClientId(initialClientId);
         clientIdField.setText(resolvedCid);
 
         JPanel root = DashboardTheme.surface(new BorderLayout(0, 12), 16);

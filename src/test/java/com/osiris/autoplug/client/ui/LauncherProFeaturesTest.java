@@ -22,6 +22,18 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class LauncherProFeaturesTest {
 
+    @Test void consoleIgnoresEmptyLinesAndCollapsesMultipleLineBreaks() {
+        assertTrue(ServerConsolePanel.normalizeIncomingLines("").isEmpty());
+        assertTrue(ServerConsolePanel.normalizeIncomingLines("   \t  ").isEmpty());
+        assertTrue(ServerConsolePanel.normalizeIncomingLines("\u001B[32m   \u001B[0m\n\n\r\n").isEmpty());
+
+        List<String> lines = ServerConsolePanel.normalizeIncomingLines(
+                "\n\n[INFO] Starting\r\n\r\n\r\n   \n[INFO] Done!\n\n\n");
+        assertEquals(2, lines.size());
+        assertEquals("[INFO] Starting", lines.get(0));
+        assertEquals("[INFO] Done!", lines.get(1));
+    }
+
     @Test void discordSupportHelperRedactsSecretsAndUsesOfficialInvite() {
         assertEquals("https://discord.gg/GGNmtCC", DiscordSupportHelper.DISCORD_INVITE_URL);
         String sensitive = "Launching with --accessToken super_secret_tok_999\n"
