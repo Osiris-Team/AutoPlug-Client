@@ -30,9 +30,9 @@ public class UtilsJar {
         if (path == null) return null;
         if (path.contains("-jar ")) { // jar file
             path = path.substring(path.indexOf("-jar "));
-            if (path.codePointAt(5) == '"') {
+            if (path.charAt(5) == '"') {
                 for (int i = 6; i < path.length(); i++) {
-                    char c = (char) path.codePointAt(i);
+                    char c = path.charAt(i);
                     if (c == '\"') return new File(path.substring(6, i));
                 }
                 throw new RuntimeException("Server jar path started with \" but didn't finish with another \"!" + path);
@@ -42,7 +42,7 @@ public class UtilsJar {
         } else { // probably exe file
             if (path.startsWith("\"")) {
                 for (int i = 1; i < path.length(); i++) {
-                    char c = (char) path.codePointAt(i);
+                    char c = path.charAt(i);
                     if (c == '\"') return new File(path.substring(1, i));
                 }
                 throw new RuntimeException("Server jar path started with \" but didn't finish with another \"! " + path);
@@ -56,23 +56,16 @@ public class UtilsJar {
      * Returns the currently running jar file.
      */
     public File getThisJar() throws URISyntaxException {
-        String path = Main.class
+        return new File(Main.class
                 .getProtectionDomain()
                 .getCodeSource()
                 .getLocation()
-                .toURI()
-                .getPath();
-        return new File(path);
+                .toURI());
     }
 
     @NotNull
     public Properties getThisJarsAutoPlugProperties() throws Exception {
-        return getAutoPlugPropertiesFromJar(Main.class
-                .getProtectionDomain()
-                .getCodeSource()
-                .getLocation()
-                .toURI()
-                .getPath());
+        return getAutoPlugPropertiesFromJar(getThisJar().getAbsolutePath());
     }
 
     @NotNull

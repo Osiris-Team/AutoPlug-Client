@@ -32,10 +32,14 @@ public class RestarterConfig extends MyYaml {
     @NotNull
     public List<Integer> restarter_times_hours = new ArrayList<>();
     public YamlSection restarter_commands;
+    public YamlSection restarter_when_players_online;
+    public YamlSection restarter_delay_check_interval_seconds;
 
     public YamlSection c_restarter_enabled;
     public YamlSection c_restarter_cron;
     public YamlSection c_restarter_commands;
+    public YamlSection c_restarter_when_players_online;
+    public YamlSection c_restarter_delay_check_interval_seconds;
 
 
     public RestarterConfig() throws IOException, DuplicateKeyException, YamlReaderException, IllegalListException, YamlWriterException, NotLoadedException, IllegalKeyException {
@@ -98,6 +102,14 @@ public class RestarterConfig extends MyYaml {
                 getAllInEdit().add(m); // So that these don't get marked as deprecated
         }
 
+        restarter_when_players_online = put(name, "daily-restarter", "when-players-online").setDefValues("RESTART").setComments(
+                "Controls behavior when players are currently online at scheduled restart time.",
+                "RESTART: Always restart at the scheduled time (default).",
+                "SKIP: Skip this scheduled restart if players are online.",
+                "DELAY: Wait until no players are online, then execute the restart immediately.");
+        restarter_delay_check_interval_seconds = put(name, "daily-restarter", "delay-check-interval-seconds").setDefValues("60").setComments(
+                "When 'when-players-online' is set to DELAY, how often (in seconds) to re-check if players are still online.");
+
         put(name, "custom-restarter").setCountTopLineBreaks(1);
         c_restarter_enabled = put(name, "custom-restarter", "enable").setDefValues("false").setComments(
                 "Enable/Disable the custom scheduler for restarting your minecraft server.\n" +
@@ -121,6 +133,14 @@ public class RestarterConfig extends MyYaml {
             if (utilsYamlSection.getExisting(m, getAllInEdit()) == null)
                 getAllInEdit().add(m); // So that these don't get marked as deprecated
         }
+
+        c_restarter_when_players_online = put(name, "custom-restarter", "when-players-online").setDefValues("RESTART").setComments(
+                "Controls behavior when players are currently online at scheduled restart time.",
+                "RESTART: Always restart at the scheduled time (default).",
+                "SKIP: Skip this scheduled restart if players are online.",
+                "DELAY: Wait until no players are online, then execute the restart immediately.");
+        c_restarter_delay_check_interval_seconds = put(name, "custom-restarter", "delay-check-interval-seconds").setDefValues("60").setComments(
+                "When 'when-players-online' is set to DELAY, how often (in seconds) to re-check if players are still online.");
 
         save();
         unlockFile();

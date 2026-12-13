@@ -26,6 +26,14 @@ public class MinecraftPlugin {
     public String jenkinsArtifactName;
     public int jenkinsBuildId;
     public String modrinthId;
+    public String hangarId;
+    public String customProfile;
+    public String githubReleaseType;
+    public String mavenRepoUrl;
+    public String mavenGroupId;
+    public String mavenArtifactId;
+    public String mavenVersion;
+    public boolean forceLatest;
     public boolean forceUpdate;
 
     public MinecraftPlugin(String installationPath, String name, String version, String author, int spigotId, int bukkitId, String customDownloadURL) {

@@ -127,9 +127,15 @@ public class TaskModDownload extends BThread implements ModDownloadTask {
         final String fileName = dest.getName();
         setStatus("Downloading " + fileName + " from " + source);
 
-        Request request = new Request.Builder().url(url)
-                .header("User-Agent", "AutoPlug-Client - https://autoplug.one")
-                .build();
+        Request.Builder requestBuilder = new Request.Builder().url(url)
+                .header("User-Agent", "AutoPlug-Client - https://autoplug.one");
+        if (com.osiris.autoplug.client.tasks.updater.search.GithubSearch.isTrustedGithubHost(url)) {
+            String token = com.osiris.autoplug.client.tasks.updater.search.GithubSearch.resolveGithubToken();
+            if (token != null && !token.isEmpty()) {
+                requestBuilder.header("Authorization", "Bearer " + token);
+            }
+        }
+        Request request = requestBuilder.build();
 
         try (DownloadProgress.Transfer transfer = DownloadProgress.begin("Downloading " + fileName, url);
              Response response = new OkHttpClient().newCall(request).execute()) {
@@ -148,9 +154,30 @@ public class TaskModDownload extends BThread implements ModDownloadTask {
             else if (!ignoreContentType && (
                     !body.contentType().subtype().equals("java-archive")
                             && !body.contentType().subtype().equals("jar")
+                            && !body.contentType().subtype().equals("zip")
+                            && !body.contentType().subtype().equals("x-gtar")
                             && !body.contentType().subtype().equals("octet-stream")
             ))
                 throw new Exception("Download of '" + dest.getName() + "' failed because of invalid sub-content type: " + body.contentType().subtype());
+
+            boolean isZip = false, isTar = false;
+            String subtype = body.contentType().subtype().toLowerCase(java.util.Locale.ROOT);
+            String lowerUrl = currentSource.toLowerCase(java.util.Locale.ROOT);
+            String resultTypeHint = (searchResult != null && searchResult.downloadType != null)
+                    ? searchResult.downloadType.toLowerCase(java.util.Locale.ROOT) : "";
+            if (subtype.equals("zip") || subtype.equals("x-zip-compressed")
+                    || resultTypeHint.equals(".zip") || lowerUrl.endsWith(".zip")) {
+                isZip = true;
+                dest = new File(dir + "/" + plName + "-[" + plLatestVersion + "].zip");
+                if (dest.exists()) dest.delete();
+                dest.createNewFile();
+            } else if (subtype.equals("x-gtar") || subtype.equals("gzip") || subtype.equals("x-gzip")
+                    || resultTypeHint.equals(".gz") || lowerUrl.endsWith(".tar.gz") || lowerUrl.endsWith(".tgz")) {
+                isTar = true;
+                dest = new File(dir + "/" + plName + "-[" + plLatestVersion + "].tar.gz");
+                if (dest.exists()) dest.delete();
+                dest.createNewFile();
+            }
 
             long completeFileSize = body.contentLength();
             setMax(Math.max(1, completeFileSize));
@@ -174,6 +201,16 @@ public class TaskModDownload extends BThread implements ModDownloadTask {
 
             setStatus("Downloaded " + fileName + " (" + downloadedFileSize + " bytes) from " + currentSource);
             transfer.complete(downloadedFileSize, completeFileSize);
+
+            if (isTar || isZip) {
+                setStatus("Unpacking " + fileName + "...");
+                String preferredHint = (mod != null && mod.githubAssetName != null && !mod.githubAssetName.isEmpty())
+                        ? mod.githubAssetName : this.plName;
+                File folder = new File(dir + "/" + plName + "-[" + plLatestVersion + "]");
+                dest = com.osiris.autoplug.client.tasks.updater.plugins.TaskPluginDownload
+                        .extractBestJarFromArchive(dest, folder, isTar, preferredHint);
+                setStatus("Downloaded, unpacked " + fileName + " and selected " + dest.getName());
+            }
         }
     }
 

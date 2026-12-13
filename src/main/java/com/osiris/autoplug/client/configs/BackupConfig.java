@@ -27,6 +27,9 @@ public class BackupConfig extends MyYaml {
 
     public YamlSection backup;
     public YamlSection backup_max_days;
+    public YamlSection backup_max_saves;
+    public YamlSection backup_compress;
+    public YamlSection backup_parity_check;
     public YamlSection backup_cool_down;
     public YamlSection backup_path;
     public YamlSection backup_exclude;
@@ -87,6 +90,15 @@ public class BackupConfig extends MyYaml {
         backup = put(name, "enable").setDefValues("true");
         backup_max_days = put(name, "max-days").setDefValues("7").setComments(
                 "Set max-days to 0 if you want to keep your backups forever.");
+        backup_max_saves = put(name, "max-saves").setDefValues("0").setComments(
+                "Set maximum amount of backups to keep in the backups folder at a time.",
+                "When the limit is reached, the oldest backup(s) are deleted before creating a new one.",
+                "Set to 0 to disable.");
+        backup_compress = put(name, "compress").setDefValues("true").setComments(
+                "If true, backups are compressed into a single .zip file.",
+                "If false, backups are stored as uncompressed files and folders.");
+        backup_parity_check = put(name, "parity-check").setDefValues("false").setComments(
+                "If true, computes a CRC-32 checksum over the files to back up and skips creating a new backup if nothing changed since the last backup.");
         backup_cool_down = put(name, "cool-down").setDefValues("500").setComments(
                 "The cool-down for this task in minutes.",
                 "If you restart your server multiple times in a short amount of time,",

@@ -31,6 +31,11 @@ public class CustomRestartJob implements Job {
 
             // Before restarting execute commands
             RestarterConfig config = new RestarterConfig();
+            if (!RestartPlayerGuard.awaitOrAllowRestart(
+                    config.c_restarter_when_players_online.asString(),
+                    config.c_restarter_delay_check_interval_seconds.asInt())) {
+                return;
+            }
             List<YamlSection> modules = config.c_restarter_commands.getChildSections();
 
             // Sort the stuff

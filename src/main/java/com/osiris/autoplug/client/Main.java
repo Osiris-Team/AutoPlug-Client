@@ -278,6 +278,10 @@ public class Main {
 
             PluginsConfig pluginsConfig = new PluginsConfig();
             ModsConfig modsConfig = new ModsConfig();
+            new com.osiris.autoplug.client.configs.CustomTasksConfig();
+
+            com.osiris.autoplug.client.tasks.CustomTasksRunner.runHook(
+                    com.osiris.autoplug.client.tasks.CustomTasksRunner.Hook.PRE_AP_STARTUP);
 
             utilsConfig.printAllModulesToDebugExceptServerKey(allModules, generalConfig.server_key.asString());
             AL.info("Checked configs, took " + (System.currentTimeMillis() - now) + "ms");
@@ -331,6 +335,9 @@ public class Main {
             AL.info("Initialised successfully.");
             AL.info("| ------------------------------------------- |");
             AL.info("Enter .help for a list of all commands.");
+
+            com.osiris.autoplug.client.tasks.CustomTasksRunner.runHook(
+                    com.osiris.autoplug.client.tasks.CustomTasksRunner.Hook.POST_AP_STARTUP);
 
             if (GD.TARGET != Target.MINECRAFT_CLIENT)
                 new ConPluginCommandReceive();

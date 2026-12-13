@@ -86,15 +86,65 @@ public class SpigotUpdater implements Updater {
                 "--disable-java-check"
         );
         processBuilder.directory(updateBuilder.workingDirectory());
+        configureLocalGitPath(processBuilder, new File(System.getProperty("user.dir"), "autoplug/system/git"));
         processBuilder.redirectErrorStream(true);
         Process process = processBuilder.start();
         Runtime.getRuntime().addShutdownHook(new Thread(process::destroy));
         InputStream inputStream = process.getInputStream();
         byte[] buffer = new byte[1024];
         int length;
+        boolean sawGitError = false;
         while ((length = inputStream.read(buffer)) != -1) {
-            updateBuilder.debug(new String(buffer, 0, length).trim());
+            String chunk = new String(buffer, 0, length).trim();
+            if (chunk.contains("Could not successfully run git")) {
+                sawGitError = true;
+            }
+            updateBuilder.debug(chunk);
         }
-        return process.waitFor() == 0;
+        int exitCode = process.waitFor();
+        if (exitCode != 0 && sawGitError) {
+            updateBuilder.debug("Hint: On restricted systems without system-wide git, place a portable git installation in ./autoplug/system/git/bin (or ./autoplug/system/git/cmd) and AutoPlug will automatically add it to BuildTools PATH.");
+        }
+        return exitCode == 0;
+    }
+
+    /**
+     * Checks for a local portable git installation under {@code localGitDir} (e.g. {@code /autoplug/system/git})
+     * and prepends its executable directory to {@code PATH} for BuildTools on restricted systems (issue #197).
+     */
+    public static boolean configureLocalGitPath(ProcessBuilder processBuilder, File localGitDir) {
+        File gitBinDir = findLocalGitBinDir(localGitDir);
+        if (gitBinDir == null) return false;
+        java.util.Map<String, String> env = processBuilder.environment();
+        String pathKey = "PATH";
+        for (String k : env.keySet()) {
+            if ("PATH".equalsIgnoreCase(k)) {
+                pathKey = k;
+                break;
+            }
+        }
+        String existing = env.getOrDefault(pathKey, "");
+        String addition = gitBinDir.getAbsolutePath();
+        if (!existing.contains(addition)) {
+            env.put(pathKey, existing.isEmpty() ? addition : (addition + File.pathSeparator + existing));
+        }
+        return true;
+    }
+
+    public static File findLocalGitBinDir(File localGitDir) {
+        if (localGitDir == null || !localGitDir.isDirectory()) return null;
+        File[] candidates = new File[]{
+                new File(localGitDir, "cmd"),
+                new File(localGitDir, "bin"),
+                new File(localGitDir, "mingw64/bin"),
+                localGitDir
+        };
+        for (File dir : candidates) {
+            if (!dir.isDirectory()) continue;
+            if (new File(dir, "git").isFile() || new File(dir, "git.exe").isFile()) {
+                return dir;
+            }
+        }
+        return null;
     }
 }

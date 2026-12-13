@@ -26,6 +26,10 @@ public class SpigotSearchByAuthor {
         String plAuthor = plugin.getAuthor();
         String plVersion = plugin.getVersion();
 
+        if (plAuthor == null || plAuthor.trim().isEmpty()) {
+            return new SearchResult(plugin, SearchResult.Type.RESOURCE_NOT_FOUND, null, null, null, null, null, false);
+        }
+
         Exception exception = null;
         try {
             AL.debug(this.getClass(), "[" + plugin.getName() + "] Searching for author " + plAuthor + "(" + plName + ")...");

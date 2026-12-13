@@ -25,4 +25,24 @@ public class UtilsEnvironment {
         }
         return false;
     }
+
+    /**
+     * Detects online game-server management panels (Pterodactyl, PufferPanel, AMP, etc.)
+     * where AutoPlug runs inside a supervised daemon/container (issues #118, #305).
+     */
+    public boolean isManagedPanelEnvironment() {
+        return isManagedPanelEnvironment(System.getenv());
+    }
+
+    public boolean isManagedPanelEnvironment(Map<String, String> env) {
+        if (isPterodactylEnvironment(env)) return true;
+        for (String key : env.keySet()) {
+            if (key == null) continue;
+            String upperKey = key.toUpperCase(Locale.ROOT);
+            if (upperKey.startsWith("PUFFERPANEL_")) return true;
+            if (upperKey.startsWith("PELICAN_")) return true;
+            if (upperKey.equals("AUTOPLUG_PANEL_MODE") && "true".equalsIgnoreCase(env.get(key))) return true;
+        }
+        return false;
+    }
 }

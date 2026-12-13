@@ -40,6 +40,7 @@ public class TaskServerUpdater extends BThread {
     public File serverExe = Server.getServerExecutable();
     private UpdaterConfig updaterConfig;
     private String profile;
+    public String profileOverride;
     private String serverSoftware;
     private String serverVersion;
 
@@ -56,7 +57,9 @@ public class TaskServerUpdater extends BThread {
             skip();
             return;
         }
-        profile = updaterConfig.server_updater_profile.asString();
+        profile = (profileOverride != null && !profileOverride.trim().isEmpty())
+                ? profileOverride.trim()
+                : updaterConfig.server_updater_profile.asString();
         serverSoftware = updaterConfig.server_software.asString();
 
         serverVersion = updaterConfig.server_updater_version.asString();
@@ -92,7 +95,8 @@ public class TaskServerUpdater extends BThread {
         if (updaterConfig.server_github_repo_name.asString() != null) {
             sr = new GithubSearch().search(updaterConfig.server_github_repo_name.asString(),
                     updaterConfig.server_github_asset_name.asString(),
-                    updaterConfig.server_github_version.asString());
+                    updaterConfig.server_github_version.asString(),
+                    updaterConfig.server_github_release_type.asString());
             if (sr.type == SearchResult.Type.UP_TO_DATE) {
                 setStatus("Your server is on the latest version!");
                 setSuccess(true);
@@ -198,8 +202,15 @@ public class TaskServerUpdater extends BThread {
         // The update process will create the output file if it doesn't exist.
         updateBuilder.outputFile(outputFile);
 
-        // Set the working directory for the updater
-        updateBuilder.workingDirectory(downloadsDir);
+        // Set the working directory for the updater.
+        // Installer-based loaders (Forge, NeoForge, Quilt) generate libraries/run scripts in the working directory,
+        // so in AUTOMATIC mode install directly in the server's directory instead of ./autoplug/downloads.
+        File workingDir = downloadsDir;
+        if (!profile.equals("MANUAL") && isInstallerBasedServerSoftware(serverSoftware)) {
+            File targetParent = outputFile.getParentFile();
+            workingDir = (targetParent != null) ? targetParent : GD.WORKING_DIR;
+        }
+        updateBuilder.workingDirectory(workingDir);
 
         // If it's NOTIFY profile, we don't need to download anything, only check if the server is up-to-date.
         if (profile.equals("NOTIFY")) {
@@ -274,5 +285,17 @@ public class TaskServerUpdater extends BThread {
 
         setStatus("Installed updated if needed (SteamCMD).");
         setSuccess(true);
+    }
+
+    public static boolean isInstallerBasedServerSoftware(String software) {
+        if (software == null) return false;
+        String lower = software.trim().toLowerCase(java.util.Locale.ROOT);
+        return lower.equals("forge")
+                || lower.equals("minecraftforge")
+                || lower.equals("forge-recommended")
+                || lower.equals("neoforge")
+                || lower.equals("neoforged")
+                || lower.equals("quilt")
+                || lower.equals("quiltmc");
     }
 }

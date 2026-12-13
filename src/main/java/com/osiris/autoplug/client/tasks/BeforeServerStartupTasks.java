@@ -88,12 +88,14 @@ public class BeforeServerStartupTasks {
             TaskServerUpdater taskServerUpdater = null;
             TaskPluginsUpdater taskPluginsUpdater = null;
             TaskModsUpdater taskModsUpdater = null;
+            com.osiris.autoplug.client.tasks.updater.datapacks.TaskDatapacksUpdater taskDatapacksUpdater = null;
 
             if (!isUpdaterCoolDownActive) {
                 taskJavaUpdater = new TaskJavaUpdater("JavaUpdater", manager);
                 taskServerUpdater = new TaskServerUpdater("ServerUpdater", manager);
                 taskPluginsUpdater = new TaskPluginsUpdater("PluginsUpdater", manager);
                 taskModsUpdater = new TaskModsUpdater("ModsUpdater", manager);
+                taskDatapacksUpdater = new com.osiris.autoplug.client.tasks.updater.datapacks.TaskDatapacksUpdater("DatapacksUpdater", manager);
             }
 
 
@@ -120,6 +122,7 @@ public class BeforeServerStartupTasks {
                 taskServerUpdater.start();
                 taskPluginsUpdater.start();
                 taskModsUpdater.start();
+                taskDatapacksUpdater.start();
             }
 
             // Wait until the rest is finished

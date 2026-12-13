@@ -27,14 +27,22 @@ public final class UpdateBuilder {
         registerUpdater(versionQuery -> new PaperUpdater(versionQuery, "waterfall"), "waterfall");
         registerUpdater(versionQuery -> new PaperUpdater(versionQuery, "velocity"), "velocity");
         registerUpdater(versionQuery -> new PaperUpdater(versionQuery, "folia"), "folia");
-        registerUpdater(versionQuery -> new PandaSpigotUpdater(versionQuery, "pandaspigot"), "pandaspigot");
+        registerUpdater(PandaSpigotUpdater::new, "pandaspigot");
+        registerUpdater(DashSpigotUpdater::new, "dashspigot");
         registerUpdater(PurpurUpdater::new, "purpur", "purpurmc");
         registerUpdater(BungeeCordUpdater::new, "bungeecord", "bungee");
         registerUpdater(SpigotUpdater::new, "spigot", "spigotmc");
+        registerUpdater(ForgeUpdater::new, "forge", "minecraftforge");
+        registerUpdater(versionQuery -> {
+            String v = versionQuery.isDefault ? "default" : (versionQuery.version.contains("-") ? versionQuery.version : versionQuery.version + "-recommended");
+            return new ForgeUpdater(new VersionQuery(v, versionQuery.updateBuilder));
+        }, "forge-recommended");
+        registerUpdater(NeoForgeUpdater::new, "neoforge", "neoforged");
         registerUpdater(PatinaUpdater::new, "patina", "patinamc");
         registerUpdater(PufferfishUpdater::new, "pufferfish");
         registerUpdater(versionQuery -> new FabricUpdater(versionQuery, true), "fabricmc", "fabric");
         registerUpdater(versionQuery -> new FabricUpdater(versionQuery, false), "fabricmc-dev", "fabric-dev");
+        registerUpdater(QuiltUpdater::new, "quilt", "quiltmc");
         for (SpongeUpdater.Type type : SpongeUpdater.Type.values()) {
             registerUpdater(versionQuery -> new SpongeUpdater(versionQuery, type, false), type.getName());
             registerUpdater(versionQuery -> new SpongeUpdater(versionQuery, type, true), type.getName() + "-recommended");
@@ -52,6 +60,7 @@ public final class UpdateBuilder {
         registerUpdater(versionQuery -> new MultiPaperUpdater(versionQuery, "multipaper", "master"), "multipaper-master");
         registerUpdater(versionQuery -> new MultiPaperUpdater(versionQuery, "shreddedpaper"), "shreddedpaper");
         registerUpdater(GeyserUpdater::new, "geyser", "geysermc");
+        registerUpdater(PocketMineUpdater::new, "pocketmine", "pocketmine-mp", "pmmp");
     }
 
     private final String project;

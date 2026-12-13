@@ -51,17 +51,19 @@ public class SpigotSearchByName {
 
                     //Remove any symbols and spaces to exactly compare both strings, but keep numbers
                     queryAuthor = queryAuthor.replaceAll("[^a-zA-Z]", "");
-                    plAuthor = plAuthor.replaceAll("[^a-zA-Z]", "");
+                    String cleanPlAuthor = plAuthor != null ? plAuthor.replaceAll("[^a-zA-Z]", "") : "";
                     int plId = Integer.parseInt(jsonPlugin.get("id").getAsString());
 
                     similarPlugins.add(new MinecraftPlugin(null, plName, plVersion, queryAuthor, plId, 0, null));
 
-                    double similarity = StringComparator.similarity(queryAuthor, plAuthor);
-                    AL.debug(this.getClass(), "[" + plugin.getName() + "] Similarity between -> " + plAuthor + " and " + queryAuthor + " is: " + similarity);
-                    if (similarity > 0.5) {
-                        AL.debug(this.getClass(), "[" + plugin.getName() + "] Found plugin " + plName + " with matching author: " + queryAuthor + ")");
-                        plugin.setSpigotId(plId);
-                        return new SpigotSearchById().search(plugin);
+                    if (!cleanPlAuthor.isEmpty()) {
+                        double similarity = StringComparator.similarity(queryAuthor, cleanPlAuthor);
+                        AL.debug(this.getClass(), "[" + plugin.getName() + "] Similarity between -> " + cleanPlAuthor + " and " + queryAuthor + " is: " + similarity);
+                        if (similarity > 0.5) {
+                            AL.debug(this.getClass(), "[" + plugin.getName() + "] Found plugin " + plName + " with matching author: " + queryAuthor + ")");
+                            plugin.setSpigotId(plId);
+                            return new SpigotSearchById().search(plugin);
+                        }
                     }
                 }
 

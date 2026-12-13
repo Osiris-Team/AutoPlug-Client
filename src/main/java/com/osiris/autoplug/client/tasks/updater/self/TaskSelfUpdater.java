@@ -33,6 +33,32 @@ public class TaskSelfUpdater extends BThread {
     private final String stableUpdateUrl = "https://raw.githubusercontent.com/Osiris-Team/AutoPlug-Releases/master/stable-builds/update.json";
     private final String betaUpdateUrl = "https://raw.githubusercontent.com/Osiris-Team/AutoPlug-Releases/master/beta-builds/update.json";
     private UpdaterConfig updaterConfig;
+    public String profileOverride;
+
+    public enum RestartAction {
+        LOCAL_SPAWN,
+        PANEL_IN_PLACE_EXIT_NON_ZERO,
+        PANEL_IN_PLACE_EXIT_ZERO
+    }
+
+    public static RestartAction resolveRestartAction(String restartMode, boolean isPanelEnv) {
+        String normalized = restartMode == null ? "AUTO" : restartMode.trim().toUpperCase(java.util.Locale.ROOT);
+        if ("LOCAL".equals(normalized)) return RestartAction.LOCAL_SPAWN;
+        if ("PANEL_EXIT_ZERO".equals(normalized)) return RestartAction.PANEL_IN_PLACE_EXIT_ZERO;
+        if ("PANEL".equals(normalized)) return RestartAction.PANEL_IN_PLACE_EXIT_NON_ZERO;
+        // AUTO: on Pterodactyl / Pelican / PufferPanel, exiting with code 1 triggers panel auto-restart (issues #118, #305)
+        return isPanelEnv ? RestartAction.PANEL_IN_PLACE_EXIT_NON_ZERO : RestartAction.LOCAL_SPAWN;
+    }
+
+    public static File resolveCurrentJarTarget(File runningJar, String currentInstallationPath) {
+        if (runningJar != null && runningJar.isFile() && runningJar.getName().endsWith(".jar")) {
+            return runningJar;
+        }
+        if (currentInstallationPath != null && !currentInstallationPath.trim().isEmpty()) {
+            return FileManager.convertRelativeToAbsolutePath(currentInstallationPath);
+        }
+        return runningJar;
+    }
 
     public TaskSelfUpdater(BThreadManager manager) {
         super(manager);
@@ -103,7 +129,9 @@ public class TaskSelfUpdater extends BThread {
             return;
         }
 
-        String profile = updaterConfig.self_updater_profile.asString();
+        String profile = (profileOverride != null && !profileOverride.trim().isEmpty())
+                ? profileOverride.trim()
+                : updaterConfig.self_updater_profile.asString();
         if (profile.equals("NOTIFY")) {
             setStatus("Update found (" + currentVersion + " -> " + version + ")!");
         } else if (profile.equals("MANUAL")) {
@@ -161,16 +189,21 @@ public class TaskSelfUpdater extends BThread {
                         finish("Downloaded AutoPlug update is broken. Nothing changed!", false);
                         return;
                     }
-                    boolean isPterodactyl = new UtilsEnvironment().isPterodactylEnvironment();
-                    if (isPterodactyl) {
-                        File currentJarFile = currentInstallationPath != null
-                                ? FileManager.convertRelativeToAbsolutePath(currentInstallationPath)
-                                : new UtilsJar().getThisJar();
-                        setStatus("Installing AutoPlug update in place (" + currentVersion + " -> " + version + ")...");
+                    boolean isPanel = new UtilsEnvironment().isManagedPanelEnvironment();
+                    RestartAction restartAction = resolveRestartAction(updaterConfig.self_updater_restart_mode.asString(), isPanel);
+                    if (restartAction == RestartAction.PANEL_IN_PLACE_EXIT_NON_ZERO
+                            || restartAction == RestartAction.PANEL_IN_PLACE_EXIT_ZERO) {
+                        File runningJar = null;
+                        try {
+                            runningJar = new UtilsJar().getThisJar();
+                        } catch (Exception ignored) {
+                        }
+                        File currentJarFile = resolveCurrentJarTarget(runningJar, currentInstallationPath);
+                        setStatus("Installing AutoPlug update in place (" + currentVersion + " -> " + version + ") to " + currentJarFile.getName() + "...");
                         Files.copy(cache_dest.toPath(), currentJarFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                        setStatus("AutoPlug update was installed successfully (" + currentVersion + " -> " + version + ")!");
+                        setStatus("AutoPlug update was installed successfully (" + currentVersion + " -> " + version + ")! Handing restart over to panel...");
                         finish(true);
-                        System.exit(0);
+                        System.exit(restartAction == RestartAction.PANEL_IN_PLACE_EXIT_NON_ZERO ? 1 : 0);
                         return;
                     }
                     setStatus("Installing AutoPlug update (" + currentVersion + " -> " + version + ")...");

@@ -72,7 +72,7 @@ public final class Server {
                         GeneralConfig generalConfig = new GeneralConfig();
                         try {
                             generalConfig.lockFile();
-                            generalConfig.server_start_command.setValues("java -jar \"" + serverExe.getAbsolutePath() + "\"");
+                            generalConfig.server_start_command.setValues("java -jar \"" + formatServerJarArgument(serverExe, GD.WORKING_DIR) + "\"");
                             generalConfig.save();
                         } catch (Exception e) {
                             generalConfig.unlockFile();
@@ -122,6 +122,9 @@ public final class Server {
             // Runs all processes before starting the server
             new BeforeServerStartupTasks();
 
+            com.osiris.autoplug.client.tasks.CustomTasksRunner.runHook(
+                    com.osiris.autoplug.client.tasks.CustomTasksRunner.Hook.PRE_SERVER_START);
+
             // Find server jar
             File serverExe = getServerExecutable();
             if (serverExe == null || !serverExe.exists())
@@ -133,6 +136,8 @@ public final class Server {
             createProcess();
             AL.debug(Server.class, "process: " + process);
             AL.debug(Server.class, "ASYNC_SERVER_IN: " + ASYNC_SERVER_IN);
+            com.osiris.autoplug.client.tasks.CustomTasksRunner.runHook(
+                    com.osiris.autoplug.client.tasks.CustomTasksRunner.Hook.POST_SERVER_START);
         } catch (Exception e) {
             AL.warn("Failed to start server: " + e.getMessage(), e);
         }
@@ -304,11 +309,15 @@ public final class Server {
             for (int i = 0; i < commands.size(); i++) {
                 commands.set(i, commands.get(i).replaceAll("\"", "")); // Processbuilder does not support quotes
             }
+            relativizeJarArgs(commands, GD.WORKING_DIR);
         }
         AL.debug(Server.class, "Starting server with commands: " + commands);
         //TERMINAL.pause(true);
         //startCommand = startCommand.replaceAll("\\\\", "/");
         ProcessBuilder processBuilder = new ProcessBuilder(commands); // The commands list contains all we need.
+        if (GD.WORKING_DIR != null && GD.WORKING_DIR.isDirectory()) {
+            processBuilder.directory(GD.WORKING_DIR);
+        }
         processBuilder.redirectErrorStream(true);
         //processBuilder.inheritIO(); // BACK TO PIPED, BECAUSE OF MASSIVE ERRORS LIKE COMMANDS NOT BEEING EXECUTED, which affects the restarter
         processBuilder.redirectInput(ProcessBuilder.Redirect.PIPE);
@@ -320,7 +329,7 @@ public final class Server {
         ASYNC_SERVER_IN.listeners.add(line -> {
             try {
                 Ansi ansi = Ansi.ansi();
-                if (colorServerLog) {
+                if (colorServerLog && !line.contains("\u001B[")) {
                     if (StringUtils.containsIgnoreCase(line, "error") ||
                             StringUtils.containsIgnoreCase(line, "critical") ||
                             StringUtils.containsIgnoreCase(line, "exception")) {
@@ -407,6 +416,43 @@ public final class Server {
         if (autoStopRequested || observedExitCode(observed) == null) return false;
         autoStopRequested = true;
         return true;
+    }
+
+    /**
+     * Returns a path relative to {@code workingDir} if {@code serverExe} resides inside it,
+     * avoiding Windows JVM launcher/agent issues when ancestor directory names contain non-ASCII
+     * characters such as Cyrillic or accented letters (issue #55).
+     */
+    public static String formatServerJarArgument(File serverExe, File workingDir) {
+        if (serverExe == null) return "";
+        if (workingDir != null) {
+            try {
+                java.nio.file.Path base = workingDir.toPath().toAbsolutePath().normalize();
+                java.nio.file.Path target = serverExe.toPath().toAbsolutePath().normalize();
+                if (target.startsWith(base)) {
+                    java.nio.file.Path rel = base.relativize(target);
+                    if (rel.toString().length() > 0) return rel.toString();
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return serverExe.getAbsolutePath();
+    }
+
+    /**
+     * Normalizes absolute {@code -jar} arguments inside {@code workingDir} to relative paths
+     * so non-ASCII directory names in parent paths do not break JVM jar/agent loading (#55).
+     */
+    public static void relativizeJarArgs(List<String> commands, File workingDir) {
+        if (commands == null || workingDir == null) return;
+        for (int i = 0; i < commands.size() - 1; i++) {
+            if ("-jar".equals(commands.get(i))) {
+                File jarFile = new File(commands.get(i + 1));
+                if (jarFile.isAbsolute()) {
+                    commands.set(i + 1, formatServerJarArgument(jarFile, workingDir));
+                }
+            }
+        }
     }
 
     public static String getFileNameWithoutExt(String fileNameWithExt) throws NotLoadedException {

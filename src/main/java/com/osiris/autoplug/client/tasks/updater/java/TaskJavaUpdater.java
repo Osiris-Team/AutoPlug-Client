@@ -33,6 +33,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public class TaskJavaUpdater extends BThread {
     private UpdaterConfig updaterConfig;
+    public String profileOverride;
 
     public TaskJavaUpdater(String name, BThreadManager manager) {
         super(name, manager);
@@ -212,7 +213,9 @@ public class TaskJavaUpdater extends BThread {
         );
 
         AL.debug(this.getClass(), "Update found " + currentBuildId + " -> " + latestBuildId);
-        String profile = updaterConfig.java_updater_profile.asString();
+        String profile = (profileOverride != null && !profileOverride.trim().isEmpty())
+                ? profileOverride.trim()
+                : updaterConfig.java_updater_profile.asString();
         if (profile.equals("NOTIFY")) {
             setStatus("Update found (" + currentBuildId + " -> " + latestBuildId + ")!");
         } else if (profile.equals("MANUAL")) {

@@ -72,6 +72,23 @@ public class TaskGeneral extends BThread {
         } catch (Exception e) {
             addWarning(new BWarning(this, e));
         }
+
+        // Issue #164: Performance booster before server startup
+        try {
+            if (generalConfig.performance_booster.asBoolean()) {
+                setStatus("Running performance booster...");
+                int killed = PerformanceBooster.execute(
+                        generalConfig.performance_booster_kill_non_system.asBoolean(),
+                        generalConfig.performance_booster_include_list.asStringList(),
+                        generalConfig.performance_booster_exclude_list.asStringList());
+                if (killed > 0) {
+                    addInfo("Performance booster terminated " + killed + " background process(es).");
+                }
+            }
+        } catch (Exception e) {
+            addWarning(new BWarning(this, e, "Performance booster encountered an error."));
+        }
+
         finish("Finished.");
     }
 

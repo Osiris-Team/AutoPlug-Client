@@ -35,6 +35,7 @@ public class UtilsConfig {
 
     private final List<String> ymlServerKeys = new GeneralConfig().server_key.getKeys();
     private final List<String> ymlSteamLogin = new UpdaterConfig().server_steamcmd_login.getKeys();
+    private final List<String> ymlGithubToken = new UpdaterConfig().github_token.getKeys();
 
     public UtilsConfig() throws NotLoadedException, YamlReaderException, YamlWriterException, IOException, IllegalKeyException, DuplicateKeyException, IllegalListException {
     }
@@ -81,7 +82,7 @@ public class UtilsConfig {
             for (YamlSection sec :
                     modules) {
                 if (sec.asString() != null &&
-                        (sec.getKeys().equals(ymlServerKeys) || sec.getKeys().equals(ymlSteamLogin)))
+                        (sec.getKeys().equals(ymlServerKeys) || sec.getKeys().equals(ymlSteamLogin) || sec.getKeys().equals(ymlGithubToken)))
                     AL.debug(this.getClass(), sec.getKeys().toString() + " VAL: NOT SHOWN DUE TO SECURITY RISK  DEF: " + utils.valuesListToStringList(sec.getDefValues()).toString());
                 else
                     AL.debug(this.getClass(), sec.getKeys().toString() + " VAL: " + utils.valuesListToStringList(sec.getValues()).toString() + " DEF: " + utils.valuesListToStringList(sec.getDefValues()).toString());

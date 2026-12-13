@@ -11,9 +11,11 @@ package com.osiris.autoplug.client.tasks.updater.mods;
 public class MinecraftMod {
     public String installationPath, modrinthId, curseforgeId, customDownloadURL;
     public boolean ignoreContentType;
-    public String githubRepoName, githubAssetName;
+    public String githubRepoName, githubAssetName, githubReleaseType;
+    public String mavenRepoUrl, mavenGroupId, mavenArtifactId, mavenVersion;
     public String jenkinsProjectUrl, jenkinsArtifactName;
     public int jenkinsBuildId;
+    public String customProfile;
     public boolean forceLatest;
     public String customCheckURL;
     public boolean forceUpdate;

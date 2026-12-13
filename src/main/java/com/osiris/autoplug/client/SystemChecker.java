@@ -67,6 +67,12 @@ public class SystemChecker {
     public void addShutDownHook() {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try {
+                com.osiris.autoplug.client.tasks.CustomTasksRunner.runHook(
+                        com.osiris.autoplug.client.tasks.CustomTasksRunner.Hook.PRE_AP_SHUTDOWN);
+            } catch (Exception ignored) {
+            }
+
+            try {
                 if (Server.isRunning()) Server.stop();
             } catch (Exception e) {
                 System.err.println("Error during shutdown, related to stopping the server!");
@@ -81,6 +87,12 @@ public class SystemChecker {
                 System.out.println("Error during shutdown, related to stopping the SSH server!");
                 e.printStackTrace();
                 System.out.println("Error during shutdown, related to stopping the SSH server!");
+            }
+
+            try {
+                com.osiris.autoplug.client.tasks.CustomTasksRunner.runHook(
+                        com.osiris.autoplug.client.tasks.CustomTasksRunner.Hook.POST_AP_SHUTDOWN);
+            } catch (Exception ignored) {
             }
 
             // Stop Logger last

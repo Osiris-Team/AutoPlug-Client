@@ -40,6 +40,11 @@ public class GeneralConfig extends MyYaml {
     public YamlSection directory_cleaner_max_days;
     public YamlSection directory_cleaner_files;
 
+    public YamlSection performance_booster;
+    public YamlSection performance_booster_kill_non_system;
+    public YamlSection performance_booster_include_list;
+    public YamlSection performance_booster_exclude_list;
+
     public GeneralConfig() throws NotLoadedException, YamlReaderException, YamlWriterException, IOException, IllegalKeyException, DuplicateKeyException, IllegalListException {
         this(true);
     }
@@ -203,6 +208,18 @@ public class GeneralConfig extends MyYaml {
                         "By default sub-directories will not get cleaned, unless you add 'true' before its path, like shown below.",
                         "Supported paths are relative (starting with './' which is the servers root directory) and absolute paths.")
                 .setDefValues("true ./autoplug/logs", "./autoplug/downloads");
+
+        put(name, "performance-booster").setCountTopLineBreaks(1);
+        performance_booster = put(name, "performance-booster", "enable").setDefValues("false")
+                .setComments("Before server startup, terminates configured unnecessary processes to free CPU and memory (disabled by default).",
+                        "AutoPlug itself, its parent/ancestor processes, and system/root processes are always protected.");
+        performance_booster_kill_non_system = put(name, "performance-booster", "kill-non-system-processes").setDefValues("false")
+                .setComments("WARNING: If true, terminates ALL non-root (Linux) / non-SYSTEM (Windows) processes not listed in exclude-list.");
+        performance_booster_include_list = put(name, "performance-booster", "include-list")
+                .setComments("Process names to terminate before server startup (e.g. chrome, discord).");
+        performance_booster_exclude_list = put(name, "performance-booster", "exclude-list")
+                .setDefValues("java", "javaw", "sshd", "screen", "tmux", "bash", "sh", "zsh", "explorer.exe", "cmd.exe", "powershell.exe")
+                .setComments("Process names that must NEVER be terminated by the performance booster.");
 
         if (save) save();
         unlockFile();

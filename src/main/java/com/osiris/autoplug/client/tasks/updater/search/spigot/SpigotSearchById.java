@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021-2024 Osiris-Team.
+ * Copyright (c) 2021-2026 Osiris-Team.
  * All rights reserved.
  *
  * This software is copyrighted work, licensed under the terms
@@ -8,21 +8,45 @@
 
 package com.osiris.autoplug.client.tasks.updater.search.spigot;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.osiris.autoplug.client.tasks.updater.plugins.MinecraftPlugin;
 import com.osiris.autoplug.client.tasks.updater.search.SearchResult;
+import com.osiris.autoplug.client.tasks.updater.search.VersionCompatibility;
 import com.osiris.jlib.json.Json;
 import com.osiris.jlib.logger.AL;
 import com.osiris.jlib.search.Version;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public class SpigotSearchById {
+    private final String apiBaseUrl;
+
+    public SpigotSearchById() {
+        this("https://api.spiget.org/v2");
+    }
+
+    public SpigotSearchById(String apiBaseUrl) {
+        this.apiBaseUrl = apiBaseUrl.endsWith("/") ? apiBaseUrl.substring(0, apiBaseUrl.length() - 1) : apiBaseUrl;
+    }
 
     public SearchResult search(MinecraftPlugin plugin) {
+        return search(plugin, null, false);
+    }
+
+    /**
+     * Searches Spiget for the latest release of a plugin by Spigot resource ID.
+     * When {@code strictVersionCheck} is true (issue #244) and the resource explicitly declares
+     * {@code testedVersions} that do not include {@code mcVersion}, the update is skipped (returns UP_TO_DATE).
+     * Missing or empty {@code testedVersions} metadata is treated as compatible.
+     */
+    public SearchResult search(MinecraftPlugin plugin, String mcVersion, boolean strictVersionCheck) {
         int spigotId = plugin.getSpigotId();
         Exception exception = null;
 
-        String url = "https://api.spiget.org/v2/resources/" + spigotId +
-                "/versions?size=1&sort=-releaseDate";
+        String url = apiBaseUrl + "/resources/" + spigotId + "/versions?size=1&sort=-releaseDate";
         AL.debug(this.getClass(), "[" + plugin.getName() + "] Fetching latest release... (" + url + ")");
         String latest = null;
         String type = null;
@@ -35,18 +59,29 @@ public class SpigotSearchById {
             if (latest != null)
                 latest = latest.replaceAll("[^0-9.]", ""); // Before passing over remove everything except numbers and dots
 
-            // Get the file type and downloadUrl
-            String url1 = "https://api.spiget.org/v2/resources/" + spigotId;
+            // Get the file type, premium flag, and testedVersions in a single request
+            String url1 = apiBaseUrl + "/resources/" + spigotId;
             AL.debug(this.getClass(), "[" + plugin.getName() + "] Fetching resource details... (" + url1 + ")");
-            JsonObject json = Json.getAsObject(url1).getAsJsonObject("file");
-            isPremium = Boolean.parseBoolean(Json.getAsObject(url1).get("premium").getAsString());
+            JsonObject resource = Json.getAsObject(url1);
+            JsonObject json = resource.getAsJsonObject("file");
+            isPremium = resource.has("premium") && !resource.get("premium").isJsonNull()
+                    && Boolean.parseBoolean(resource.get("premium").getAsString());
             type = json.get("type").getAsString();
-            downloadUrl = "https://www.spigotmc.org/" + json.get("url").getAsString();
 
-            // If not external download over the spiget api
-            downloadUrl = "https://api.spiget.org/v2/resources/" + spigotId + "/download";
+            // Download over the spiget api
+            downloadUrl = apiBaseUrl + "/resources/" + spigotId + "/download";
 
-            if (Version.isLatestBigger(plugin.getVersion(), latest == null ? "0" : latest))
+            boolean compatible = true;
+            if (strictVersionCheck && !plugin.forceLatest && mcVersion != null && !mcVersion.trim().isEmpty()) {
+                List<String> testedVersions = extractTestedVersions(resource);
+                compatible = VersionCompatibility.isCompatible(mcVersion, testedVersions);
+                if (!compatible) {
+                    AL.debug(this.getClass(), "[" + plugin.getName() + "] Skipping Spigot update " + latest
+                            + ": not compatible with MC " + mcVersion + " (testedVersions=" + testedVersions + ")");
+                }
+            }
+
+            if (compatible && Version.isLatestBigger(plugin.getVersion(), latest == null ? "0" : latest))
                 code = SearchResult.Type.UPDATE_AVAILABLE;
         } catch (Exception e) {
             exception = e;
@@ -57,5 +92,20 @@ public class SpigotSearchById {
         SearchResult result = new SearchResult(plugin, code, latest, downloadUrl, type, String.valueOf(spigotId), null, isPremium);
         result.setException(exception);
         return result;
+    }
+
+    public static List<String> extractTestedVersions(JsonObject resource) {
+        List<String> versions = new ArrayList<>();
+        if (resource == null || !resource.has("testedVersions") || !resource.get("testedVersions").isJsonArray()) {
+            return versions;
+        }
+        JsonArray arr = resource.getAsJsonArray("testedVersions");
+        for (JsonElement el : arr) {
+            if (el != null && !el.isJsonNull()) {
+                String v = el.getAsString().trim();
+                if (!v.isEmpty()) versions.add(v);
+            }
+        }
+        return versions;
     }
 }

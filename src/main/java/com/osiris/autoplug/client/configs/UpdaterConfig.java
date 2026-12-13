@@ -23,10 +23,12 @@ public class UpdaterConfig extends MyYaml {
     public YamlSection global_cool_down;
     public YamlSection global_recurring_checks;
     public YamlSection global_recurring_checks_intervall;
+    public YamlSection github_token;
 
     public YamlSection self_updater;
     public YamlSection self_updater_profile;
     public YamlSection self_updater_build;
+    public YamlSection self_updater_restart_mode;
 
     public YamlSection java_updater;
     public YamlSection java_updater_profile;
@@ -46,6 +48,7 @@ public class UpdaterConfig extends MyYaml {
     public YamlSection server_github_repo_name;
     public YamlSection server_github_asset_name;
     public YamlSection server_github_version;
+    public YamlSection server_github_release_type;
     public YamlSection server_jenkins_project_url;
     public YamlSection server_jenkins_artifact_name;
     public YamlSection server_jenkins_build_id;
@@ -55,6 +58,8 @@ public class UpdaterConfig extends MyYaml {
     public YamlSection plugins_updater_path;
     public YamlSection plugins_updater_version;
     public YamlSection plugins_updater_async;
+    public YamlSection plugins_updater_skip_recently_updated_hours;
+    public YamlSection plugins_updater_strict_version_check;
     public YamlSection plugins_updater_web_database;
     public YamlSection plugins_updater_web_database_min_usages;
 
@@ -115,6 +120,11 @@ public class UpdaterConfig extends MyYaml {
                         "Note that the value cannot be below 12h. This is done to protect the underlying online services from spam.");
         if (global_recurring_checks_intervall.asInt() < 12) global_recurring_checks_intervall.setValues("12");
 
+        github_token = put(name, "github-token").setComments(
+                "Optional GitHub Personal Access Token (PAT / OAuth token) for authenticated GitHub API requests.",
+                "Raises GitHub API rate limits and enables downloading GitHub Actions workflow artifacts.",
+                "If left empty, AutoPlug also checks the GITHUB_TOKEN environment variable.");
+
         put(name, "self-updater").setCountTopLineBreaks(1);
         self_updater = put(name, "self-updater", "enable").setDefValues("true").setComments(
                 "AutoPlug is able to update itself automatically.",
@@ -125,6 +135,12 @@ public class UpdaterConfig extends MyYaml {
         self_updater_build = put(name, "self-updater", "build").setDefValues("stable").setComments(
                 "Choose between 'stable' and 'beta' builds.",
                 "Stable builds are recommended.");
+        self_updater_restart_mode = put(name, "self-updater", "restart-mode").setDefValues("AUTO").setComments(
+                "Controls how AutoPlug restarts itself after a self-update.",
+                "AUTO: Detects panels (e.g. Pterodactyl/PufferPanel) and replaces the jar in-place + exits with code 1 so the panel auto-restarts; otherwise spawns the new jar locally.",
+                "LOCAL: Always spawn the updated jar locally.",
+                "PANEL: Replace jar in-place and exit with code 1 (triggers panel/daemon auto-restart).",
+                "PANEL_EXIT_ZERO: Replace jar in-place and exit with code 0 (use if your panel restarts on clean exit).");
 
         put(name, "java-updater").setCountTopLineBreaks(1);
         java_updater = put(name, "java-updater", "enable").setDefValues("true");
@@ -188,6 +204,9 @@ public class UpdaterConfig extends MyYaml {
         server_github_version = put(name, "server-updater", "alternatives", "github", "version").setDefValues("0").setComments(
                 "Remember to set this to 0, if you changed the repo-name. Otherwise don't touch it."
         );
+        server_github_release_type = put(name, "server-updater", "alternatives", "github", "release-type").setDefValues("latest").setComments(
+                "Select the GitHub release type to fetch: 'latest' (stable release), 'pre-release', 'any', or 'actions' (auto-falls back to GitHub Actions if no release matches and github-token is set)."
+        );
 
 
         server_jenkins_project_url = put(name, "server-updater", "alternatives", "jenkins", "project-url").setComments(
@@ -211,6 +230,12 @@ public class UpdaterConfig extends MyYaml {
                 "Asynchronously checks for updates.",
                 "Normally this should be faster than checking for updates synchronously, thus it should be enabled.",
                 "The only downside of this is that your log file gets a bit messy.");
+        plugins_updater_skip_recently_updated_hours = put(name, "plugins-updater", "skip-recently-updated-hours").setDefValues("0").setComments(
+                "Skip update checks for plugin jars that were updated/modified within the last X hours (e.g. 12 or 24) to reduce API requests.",
+                "Set to 0 to disable.");
+        plugins_updater_strict_version_check = put(name, "plugins-updater", "strict-version-check").setDefValues("false").setComments(
+                "When enabled, skips plugin updates on Spigot/Bukkit/Hangar/CurseForge that explicitly declare incompatibility with your Minecraft version.",
+                "Plugins with missing/unspecified version metadata are still allowed. Set 'force-latest: true' on individual plugins to override.");
         plugins_updater_web_database = put(name, "plugins-updater", "web-database", "enable").setDefValues("true").setComments(
                 "Uses the AutoPlug-Web database to fill in missing plugin information.",
                 "This option is only available for premium servers.",

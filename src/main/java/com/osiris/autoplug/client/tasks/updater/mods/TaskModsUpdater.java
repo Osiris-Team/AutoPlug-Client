@@ -51,6 +51,8 @@ public class TaskModsUpdater extends BThread {
     ModsConfig modsConfig;
     private UpdaterConfig updaterConfig;
     private String userProfile;
+    public String profileOverride;
+    public String targetModName;
     private String modsConfigName;
     private Socket online_socket;
     private DataInputStream online_dis;
@@ -65,7 +67,7 @@ public class TaskModsUpdater extends BThread {
     @Override
     public void runAtStart() throws Exception {
         updaterConfig = new UpdaterConfig();
-        if (!updaterConfig.mods_updater.asBoolean()) {
+        if (!updaterConfig.mods_updater.asBoolean() && profileOverride == null && targetModName == null) {
             skip();
             return;
         }
@@ -81,7 +83,9 @@ public class TaskModsUpdater extends BThread {
         // name, version, and author. Otherwise they won't get update-checked by AutoPlug (and are not inside the list below).
         setStatus("Fetching latest mod data...");
 
-        userProfile = updaterConfig.mods_updater_profile.asString();
+        userProfile = (profileOverride != null && !profileOverride.trim().isEmpty())
+                ? profileOverride.trim().toUpperCase(java.util.Locale.ROOT)
+                : updaterConfig.mods_updater_profile.asString();
         File modsDir = FileManager.convertRelativeToAbsolutePath(updaterConfig.mods_updater_path.asString());
         this.allMods.addAll(new UtilsMinecraft().getMods(modsDir));
         this.allMods.addAll(SteamWorkshopMod.findIn(modsDir));
@@ -94,9 +98,12 @@ public class TaskModsUpdater extends BThread {
                     throw new Exception("The mods name couldn't be determined for '" + installedMod.installationPath + "'!");
 
                 YamlSection exclude = modsConfig.put(name, plName, "exclude").setDefValues("false");
-                YamlSection version = modsConfig.put(name, plName, "version").setDefValues(installedMod.getVersion());
+                YamlSection customProfile = modsConfig.put(name, plName, "custom-profile");
+                YamlSection version = modsConfig.put(name, plName, "version");
+                if (installedMod.getVersion() != null) version.setDefValues(installedMod.getVersion());
                 YamlSection latestVersion = modsConfig.put(name, plName, "latest-version");
-                YamlSection author = modsConfig.put(name, plName, "author").setDefValues(installedMod.getAuthor());
+                YamlSection author = modsConfig.put(name, plName, "author");
+                if (installedMod.getAuthor() != null) author.setDefValues(installedMod.getAuthor());
                 YamlSection modrinthId = modsConfig.put(name, plName, "modrinth-id");
                 YamlSection curseforgeId = modsConfig.put(name, plName, "curseforge-id");
                 YamlSection steamWorkshopId = modsConfig.put(name, plName, "steam-workshop-id");
@@ -107,9 +114,14 @@ public class TaskModsUpdater extends BThread {
                 YamlSection customDownloadURL = modsConfig.put(name, plName, "custom-download-url");
                 YamlSection githubRepoUrl = modsConfig.put(name, plName, "alternatives", "github", "repo-name");
                 YamlSection githubAssetName = modsConfig.put(name, plName, "alternatives", "github", "asset-name");
+                YamlSection githubReleaseType = modsConfig.put(name, plName, "alternatives", "github", "release-type");
                 YamlSection jenkinsProjectUrl = modsConfig.put(name, plName, "alternatives", "jenkins", "project-url");
                 YamlSection jenkinsArtifactName = modsConfig.put(name, plName, "alternatives", "jenkins", "artifact-name");
                 YamlSection jenkinsBuildId = modsConfig.put(name, plName, "alternatives", "jenkins", "build-id").setDefValues("0");
+                YamlSection mavenRepoUrl = modsConfig.put(name, plName, "alternatives", "maven", "repo-url");
+                YamlSection mavenGroupId = modsConfig.put(name, plName, "alternatives", "maven", "group-id");
+                YamlSection mavenArtifactId = modsConfig.put(name, plName, "alternatives", "maven", "artifact-id");
+                YamlSection mavenVersion = modsConfig.put(name, plName, "alternatives", "maven", "version");
 
                 if (installedMod.modrinthId != null && modrinthId.asString() == null)
                     modrinthId.setValues(installedMod.modrinthId);
@@ -127,6 +139,12 @@ public class TaskModsUpdater extends BThread {
                 installedMod.customDownloadURL = (customDownloadURL.asString());
                 installedMod.githubRepoName = (githubRepoUrl.asString());
                 installedMod.githubAssetName = (githubAssetName.asString());
+                installedMod.githubReleaseType = githubReleaseType.asString();
+                installedMod.mavenRepoUrl = mavenRepoUrl.asString();
+                installedMod.mavenGroupId = mavenGroupId.asString();
+                installedMod.mavenArtifactId = mavenArtifactId.asString();
+                installedMod.mavenVersion = mavenVersion.asString();
+                installedMod.customProfile = customProfile.asString();
                 installedMod.jenkinsProjectUrl = (jenkinsProjectUrl.asString());
                 installedMod.jenkinsArtifactName = (jenkinsArtifactName.asString());
                 installedMod.jenkinsBuildId = (jenkinsBuildId.asInt());
@@ -143,22 +161,34 @@ public class TaskModsUpdater extends BThread {
                     continue;
                 }
 
-                // Check for missing author in internal config
-                if ((installedMod.getVersion() == null)
-                        && (modrinthId.asString() == null)
-                        && (curseforgeId.asString() == null)) {
-                    exclude.setValues("true");
-                    this.addWarning("Mod " + installedMod.getName() + " is missing 'version' in its internal config file and was excluded.");
+                if (targetModName != null && !plName.equalsIgnoreCase(targetModName.trim())) {
+                    continue;
                 }
 
+                boolean hasAltModSource = (installedMod.customDownloadURL != null && !installedMod.customDownloadURL.trim().isEmpty())
+                        || (installedMod.customCheckURL != null && !installedMod.customCheckURL.trim().isEmpty())
+                        || (installedMod.mavenRepoUrl != null && !installedMod.mavenRepoUrl.trim().isEmpty())
+                        || (installedMod.githubRepoName != null && !installedMod.githubRepoName.trim().isEmpty())
+                        || (installedMod.jenkinsProjectUrl != null && !installedMod.jenkinsProjectUrl.trim().isEmpty());
+
                 // Check for missing version in internal config
-                if ((installedMod.getAuthor() == null)
+                if (!hasAltModSource && (installedMod.getVersion() == null)
+                        && (modrinthId.asString() == null)
+                        && (curseforgeId.asString() == null)) {
+                    excludedMods.add(installedMod);
+                    this.addWarning("Mod " + installedMod.getName() + " is missing 'version' in its internal config file and was skipped.");
+                    continue;
+                }
+
+                // Check for missing author in internal config
+                if (!hasAltModSource && (installedMod.getAuthor() == null)
                         && (modrinthId.asString() == null)
                         && (curseforgeId.asString() == null)
                         && jenkinsArtifactName.asString() == null
                         && githubAssetName.asString() == null) {
-                    exclude.setValues("true");
-                    this.addWarning("Mod " + installedMod.getName() + " is missing 'author' or 'authors' in its internal config file and was excluded.");
+                    excludedMods.add(installedMod);
+                    this.addWarning("Mod " + installedMod.getName() + " is missing 'author' or 'authors' in its internal config file and was skipped.");
+                    continue;
                 }
 
                 if (exclude.asBoolean())
@@ -229,9 +259,14 @@ public class TaskModsUpdater extends BThread {
                 } else if (mod.jenkinsProjectUrl != null) { // JENKINS MOD
                     sizeJenkinsMods++;
                     activeFutures.add(executorService.submit(() -> new ResourceFinder().findByJenkinsUrl(mod)));
-                } else if (mod.githubRepoName != null) { // GITHUB MOD
+                } else if (mod.mavenRepoUrl != null) { // MAVEN MOD
+                    activeFutures.add(executorService.submit(() -> new ResourceFinder().findByMaven(mod)));
+                } else if (mod.githubRepoName != null) { // GITHUB MOD (Releases + auto-fallback to Actions)
                     sizeGithubMods++;
                     activeFutures.add(executorService.submit(() -> new ResourceFinder().findByGithubUrl(mod)));
+                } else if (mod.modrinthId == null && mod.curseforgeId == null && mod.customDownloadURL != null) {
+                    // Issue #227: custom-download-url only
+                    activeFutures.add(executorService.submit(() -> new ResourceFinder().findByCustomDownloadURL(mod)));
                 } else {
                     sizeUnknownMods++; // MODRINTH OR CURSEFORGE MOD
                     mod.ignoreContentType = true; // TODO temporary workaround for xamazon-json content type curseforge/bukkit issue: https://github.com/Osiris-Team/AutoPlug-Client/issues/109
@@ -330,10 +365,12 @@ public class TaskModsUpdater extends BThread {
                     matchingResult.type = SearchResult.Type.UPDATE_INSTALLED;
                     YamlSection jenkinsBuildId = modsConfig.get(
                             modsConfigName, download.getPlName(), "alternatives", "jenkins", "build-id");
-                    jenkinsBuildId.setValues(String.valueOf(download.getSearchResult().jenkinsId));
+                    if (jenkinsBuildId != null && download.getSearchResult().jenkinsId > 0)
+                        jenkinsBuildId.setValues(String.valueOf(download.getSearchResult().jenkinsId));
                     YamlSection version = modsConfig.get(
                             modsConfigName, download.getPlName(), "version");
-                    version.setValues(download.getSearchResult().getLatestVersion());
+                    if (version != null && download.getSearchResult().getLatestVersion() != null)
+                        version.setValues(download.getSearchResult().getLatestVersion());
                 }
 
             }
@@ -385,7 +422,10 @@ public class TaskModsUpdater extends BThread {
                 getWarnings().add(new BWarning(this, e));
             }
 
-            if (userProfile.equals(notifyProfile)) {
+            String effectiveProfile = com.osiris.autoplug.client.tasks.updater.plugins.TaskPluginsUpdater
+                    .resolveEffectiveProfile(mod.customProfile, userProfile, profileOverride);
+
+            if (effectiveProfile.equals(notifyProfile)) {
                 if (mod instanceof SteamWorkshopMod)
                     addInfo("NOTIFY: Steam Workshop mod '" + mod.getName() + "' has an update available (" + mod.getVersion() + " -> " + latest + ").");
                 else
@@ -403,7 +443,7 @@ public class TaskModsUpdater extends BThread {
                     }
 
                     TaskSteamWorkshopModDownload task = new TaskSteamWorkshopModDownload("SteamWorkshopModDownloader", getManager(),
-                            wsMod, workshopAppId, userProfile, createSteamCMD(), result);
+                            wsMod, workshopAppId, effectiveProfile, createSteamCMD(), result);
                     downloadTasksList.add(task);
                     task.start();
                     return;
@@ -412,11 +452,11 @@ public class TaskModsUpdater extends BThread {
                 UtilsFile utilsFile = new UtilsFile();
                 mod.setName(utilsFile.getValidFileName(mod.getName()));
                 latest = utilsFile.getValidFileName(latest);
-                if (type.equals(".jar") || type.equals("external")) { // Note that "external" support is kind off random and strongly dependent on what modrinth devs are doing
-                    if (userProfile.equals(manualProfile)) {
+                if (type != null && (type.equals(".jar") || type.equals(".zip") || type.equals(".gz") || type.equals("external"))) {
+                    if (effectiveProfile.equals(manualProfile)) {
                         File cache_dest = new File(GD.WORKING_DIR + "/autoplug/downloads/" + mod.getName() + "[" + latest + "].jar");
                         TaskModDownload task = new TaskModDownload("ModDownloader", getManager(), mod.getName(),
-                                latest, downloadUrl, mod.ignoreContentType, userProfile, cache_dest);
+                                latest, downloadUrl, mod.ignoreContentType, effectiveProfile, cache_dest);
                         task.mod = mod;
                         task.searchResult = result;
                         downloadTasksList.add(task);
@@ -425,7 +465,7 @@ public class TaskModsUpdater extends BThread {
                         File oldPl = new File(mod.installationPath);
                         File dest = new File(GD.WORKING_DIR + "/mods/" + mod.getName() + "-LATEST-" + "[" + latest + "]" + ".jar");
                         TaskModDownload task = new TaskModDownload("ModDownloader", getManager(), mod.getName(),
-                                latest, downloadUrl, mod.ignoreContentType, userProfile, dest, oldPl);
+                                latest, downloadUrl, mod.ignoreContentType, effectiveProfile, dest, oldPl);
                         task.mod = mod;
                         task.searchResult = result;
                         downloadTasksList.add(task);

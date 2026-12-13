@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021-2024 Osiris-Team.
+ * Copyright (c) 2021-2026 Osiris-Team.
  * All rights reserved.
  *
  * This software is copyrighted work, licensed under the terms
@@ -39,16 +39,12 @@ import java.io.DataOutputStream;
 import java.io.File;
 import java.lang.reflect.Type;
 import java.net.Socket;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Objects;
+import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 public class TaskPluginsUpdater extends BThread {
-    //private final PluginsUpdateResultConnection con;
     private final String notifyProfile = "NOTIFY";
     private final String manualProfile = "MANUAL";
     private final String automaticProfile = "AUTOMATIC";
@@ -64,6 +60,12 @@ public class TaskPluginsUpdater extends BThread {
     PluginsConfig pluginsConfig;
     private UpdaterConfig updaterConfig;
     private String userProfile;
+    /** Optional profile override (e.g. AUTOMATIC when invoked via .update plugins / .uplugin). */
+    public String profileOverride;
+    /** Optional case-insensitive plugin name filter (e.g. for .check plugin <name> / .update plugin <name>). */
+    public String targetPluginName;
+    /** If true, ignores skip-recently-updated-hours (used for explicit single-plugin or forced checks). */
+    public boolean ignoreRecentUpdateSkip;
     private String pluginsConfigName;
     private Socket online_socket;
     private DataInputStream online_dis;
@@ -84,9 +86,11 @@ public class TaskPluginsUpdater extends BThread {
         pluginsConfigName = pluginsConfig.getFileNameWithoutExt();
         generalConfig = new GeneralConfig();
         updaterConfig = new UpdaterConfig();
-        userProfile = updaterConfig.plugins_updater_profile.asString();
+        userProfile = (profileOverride != null && !profileOverride.trim().isEmpty())
+                ? profileOverride.trim().toUpperCase(Locale.ROOT)
+                : updaterConfig.plugins_updater_profile.asString();
 
-        if (!updaterConfig.plugins_updater.asBoolean()) {
+        if (!updaterConfig.plugins_updater.asBoolean() && profileOverride == null && targetPluginName == null) {
             skip();
             return;
         }
@@ -100,7 +104,6 @@ public class TaskPluginsUpdater extends BThread {
                 obj.addProperty("name", "PluginName");
                 obj.addProperty("author", "PluginAuthor");
                 Json.post(GD.OFFICIAL_WEBSITE + "api/minecraft-plugin-details", obj);
-                // Status code 403 if not registered server or not premium server
                 isPremiumServer = true;
             } catch (HttpErrorException e) {
                 if (e.getHttpErrorCode() == 403)
@@ -109,7 +112,6 @@ public class TaskPluginsUpdater extends BThread {
                             new UtilsLists().toString(updaterConfig.plugins_updater_web_database.getKeys())
                             + " in the /autoplug/updater.yml to hide this warning."));
                 else if (e.getHttpErrorCode() == 404) {
-                    // We expect this error code since PluginName and PluginAuthor should not exist in the database
                     isPremiumServer = true;
                 } else
                     getWarnings().add(new BWarning(this, e));
@@ -118,51 +120,74 @@ public class TaskPluginsUpdater extends BThread {
             }
         }
 
+        int skipRecentHours = updaterConfig.plugins_updater_skip_recently_updated_hours.asInt();
+        long nowMs = System.currentTimeMillis();
+        int skippedRecentCount = 0;
+
         UtilsMinecraft utilsMinecraft = new UtilsMinecraft();
         this.allPlugins.addAll(utilsMinecraft.getPlugins(FileManager.convertRelativeToAbsolutePath(updaterConfig.plugins_updater_path.asString())));
-        for (MinecraftPlugin installedPlugin :
-                allPlugins) {
+        for (MinecraftPlugin installedPlugin : allPlugins) {
             try {
                 final String plName = installedPlugin.getName();
                 if (installedPlugin.getName() == null || installedPlugin.getName().isEmpty())
                     throw new Exception("The plugins name couldn't be determined for '" + installedPlugin.getInstallationPath() + "'!");
 
-                YamlSection exclude = pluginsConfig.put(name, plName, "exclude").setDefValues("false"); // Check this plugin?
-                if (exclude.asBoolean()) {
-                    excludedPlugins.add(installedPlugin);
-                    continue;
-                }
-                YamlSection version = pluginsConfig.put(name, plName, "version").setDefValues(installedPlugin.getVersion());
+                YamlSection exclude = pluginsConfig.put(name, plName, "exclude").setDefValues("false");
+                YamlSection customProfile = pluginsConfig.put(name, plName, "custom-profile");
+                YamlSection version = pluginsConfig.put(name, plName, "version");
+                if (installedPlugin.getVersion() != null) version.setDefValues(installedPlugin.getVersion());
                 YamlSection latestVersion = pluginsConfig.put(name, plName, "latest-version");
-                YamlSection author = pluginsConfig.put(name, plName, "author").setDefValues(installedPlugin.getAuthor());
+                YamlSection author = pluginsConfig.put(name, plName, "author");
+                if (installedPlugin.getAuthor() != null) author.setDefValues(installedPlugin.getAuthor());
                 YamlSection spigotId = pluginsConfig.put(name, plName, "spigot-id").setDefValues("0");
                 YamlSection modrinthId = pluginsConfig.put(name, plName, "modrinth-id");
-                //YamlSection songodaId = new YamlSection(config, getModules(), name, plName,+".songoda-id", 0); // TODO WORK_IN_PROGRESS
+                YamlSection hangarId = pluginsConfig.put(name, plName, "hangar-id");
                 YamlSection bukkitId = pluginsConfig.put(name, plName, "bukkit-id").setDefValues("0");
                 YamlSection ignoreContentType = pluginsConfig.put(name, plName, "ignore-content-type").setDefValues("false");
+                YamlSection forceLatest = pluginsConfig.put(name, plName, "force-latest").setDefValues("false");
                 YamlSection forceUpdate = pluginsConfig.put(name, plName, "force-update").setDefValues("false");
                 YamlSection customCheckURL = pluginsConfig.put(name, plName, "custom-check-url");
                 YamlSection customDownloadURL = pluginsConfig.put(name, plName, "custom-download-url");
                 YamlSection githubRepoName = pluginsConfig.put(name, plName, "alternatives", "github", "repo-name");
                 YamlSection githubAssetName = pluginsConfig.put(name, plName, "alternatives", "github", "asset-name");
+                YamlSection githubReleaseType = pluginsConfig.put(name, plName, "alternatives", "github", "release-type");
                 YamlSection jenkinsProjectUrl = pluginsConfig.put(name, plName, "alternatives", "jenkins", "project-url");
                 YamlSection jenkinsArtifactName = pluginsConfig.put(name, plName, "alternatives", "jenkins", "artifact-name");
                 YamlSection jenkinsBuildId = pluginsConfig.put(name, plName, "alternatives", "jenkins", "build-id").setDefValues("0");
+                YamlSection mavenRepoUrl = pluginsConfig.put(name, plName, "alternatives", "maven", "repo-url");
+                YamlSection mavenGroupId = pluginsConfig.put(name, plName, "alternatives", "maven", "group-id");
+                YamlSection mavenArtifactId = pluginsConfig.put(name, plName, "alternatives", "maven", "artifact-id");
+                YamlSection mavenVersion = pluginsConfig.put(name, plName, "alternatives", "maven", "version");
+
+                if (exclude.asBoolean()) {
+                    excludedPlugins.add(installedPlugin);
+                    continue;
+                }
+
+                // Allow user-provided author or version in plugins.yml to fill missing jar metadata (issue #196)
+                if ((installedPlugin.getAuthor() == null || installedPlugin.getAuthor().trim().isEmpty())
+                        && author.asString() != null && !author.asString().trim().isEmpty()) {
+                    installedPlugin.setAuthor(author.asString());
+                }
+                if ((installedPlugin.getVersion() == null || installedPlugin.getVersion().trim().isEmpty())
+                        && version.asString() != null && !version.asString().trim().isEmpty()) {
+                    installedPlugin.setVersion(version.asString());
+                }
 
                 // The plugin devs can add their spigot/bukkit ids to their plugin.yml files
-                if (installedPlugin.getSpigotId() != 0 && spigotId.asString() != null && spigotId.asInt() == 0) // Don't update the value, if the user has already set it
+                if (installedPlugin.getSpigotId() != 0 && (spigotId.asString() == null || spigotId.asInt() == 0))
                     spigotId.setValues(String.valueOf(installedPlugin.getSpigotId()));
-                if (installedPlugin.getBukkitId() != 0 && bukkitId.asString() != null && bukkitId.asInt() == 0)
+                if (installedPlugin.getBukkitId() != 0 && (bukkitId.asString() == null || bukkitId.asInt() == 0))
                     bukkitId.setValues(String.valueOf(installedPlugin.getBukkitId()));
 
                 // Fetch missing details from the AutoPlug-Web database
                 if (isPremiumServer) {
                     try {
-                        if (plName != null && author.asString() != null && !author.asString().trim().isEmpty()) {
+                        if (plName != null && installedPlugin.getAuthor() != null && !installedPlugin.getAuthor().trim().isEmpty()) {
                             JsonObject request = new JsonObject();
                             request.addProperty("serverKey", generalConfig.server_key.asString());
                             request.addProperty("name", plName);
-                            request.addProperty("author", author.asString());
+                            request.addProperty("author", installedPlugin.getAuthor());
                             JsonObject result = Json.post(GD.OFFICIAL_WEBSITE + "api/minecraft-plugin-details", request).getAsJsonObject();
                             Type typeOfSet = new TypeToken<HashSet<Entry>>() {
                             }.getType();
@@ -173,13 +198,11 @@ public class TaskPluginsUpdater extends BThread {
                             Entry webJenkinsProjectUrl = getValidEntryWithMostUsages(gson.fromJson(result.get("jenkinsProjectUrl").getAsString(), typeOfSet), updaterConfig.plugins_updater_web_database_min_usages.asInt());
                             Entry webJenkinsArtifactName = getValidEntryWithMostUsages(gson.fromJson(result.get("jenkinsArtifactName").getAsString(), typeOfSet), updaterConfig.plugins_updater_web_database_min_usages.asInt());
 
-                            // Fill missing id information
                             if (webSpigotId != null && (spigotId.asString() == null || spigotId.asInt() == 0))
                                 spigotId.setValues(webSpigotId.key);
                             if (webBukkitId != null && (bukkitId.asString() == null || bukkitId.asInt() == 0))
                                 bukkitId.setValues(webBukkitId.key);
 
-                            // Fill missing alternative information, only if it has more usages than the ids
                             if (githubRepoName.asString() == null && githubAssetName.asString() == null
                                     && webGithubRepoName != null && webGithubAssetName != null
                                     && (webSpigotId != null && webSpigotId.usage < webGithubRepoName.usage)
@@ -200,7 +223,6 @@ public class TaskPluginsUpdater extends BThread {
                             }
                         }
                     } catch (HttpErrorException e) {
-                        // Ignore 404 because it means that name,author combination doesn't exist in the database yet
                         if (e.getHttpErrorCode() != 404)
                             addWarning(new BWarning(this, e, "Issues for " + plName));
                     } catch (Exception e) {
@@ -212,42 +234,63 @@ public class TaskPluginsUpdater extends BThread {
                 installedPlugin.setSpigotId(spigotId.asInt());
                 installedPlugin.setBukkitId(bukkitId.asInt());
                 installedPlugin.setIgnoreContentType(ignoreContentType.asBoolean());
-                installedPlugin.setCustomDownloadURL(customDownloadURL.asString());
-                installedPlugin.setCustomCheckURL(customCheckURL.asString());
-                installedPlugin.setGithubRepoName(githubRepoName.asString());
-                installedPlugin.setGithubAssetName(githubAssetName.asString());
-                installedPlugin.setJenkinsProjectUrl(jenkinsProjectUrl.asString());
-                installedPlugin.setJenkinsArtifactName(jenkinsArtifactName.asString());
+                installedPlugin.setCustomDownloadURL(trimOrNull(customDownloadURL.asString()));
+                installedPlugin.setCustomCheckURL(trimOrNull(customCheckURL.asString()));
+                installedPlugin.setGithubRepoName(trimOrNull(githubRepoName.asString()));
+                installedPlugin.setGithubAssetName(trimOrNull(githubAssetName.asString()));
+                installedPlugin.githubReleaseType = trimOrNull(githubReleaseType.asString());
+                installedPlugin.setJenkinsProjectUrl(trimOrNull(jenkinsProjectUrl.asString()));
+                installedPlugin.setJenkinsArtifactName(trimOrNull(jenkinsArtifactName.asString()));
                 installedPlugin.setJenkinsBuildId(jenkinsBuildId.asInt());
-                installedPlugin.setModrinthId(modrinthId.asString());
+                installedPlugin.mavenRepoUrl = trimOrNull(mavenRepoUrl.asString());
+                installedPlugin.mavenGroupId = trimOrNull(mavenGroupId.asString());
+                installedPlugin.mavenArtifactId = trimOrNull(mavenArtifactId.asString());
+                installedPlugin.mavenVersion = trimOrNull(mavenVersion.asString());
+                installedPlugin.setModrinthId(trimOrNull(modrinthId.asString()));
+                installedPlugin.hangarId = trimOrNull(hangarId.asString());
+                installedPlugin.forceLatest = forceLatest.asBoolean();
                 installedPlugin.forceUpdate = forceUpdate.asBoolean();
 
-                // Check for missing plugin details in plugin.yml
-                if (jenkinsArtifactName.asString() != null && jenkinsProjectUrl.asString() != null)
-                    exclude.setValues("false");
-                else if (githubAssetName.asString() != null && githubRepoName.asString() != null)
-                    exclude.setValues("false");
-                else if (spigotId.asString() != null && spigotId.asInt() != 0)
-                    exclude.setValues("false");
-                else if (bukkitId.asString() != null && bukkitId.asInt() != 0)
-                    exclude.setValues("false");
-                else if (installedPlugin.getVersion() == null || installedPlugin.getVersion().trim().isEmpty()) {
-                    exclude.setValues("true");
-                    this.addWarning("Plugin " + installedPlugin.getName() + " is missing 'version' in its plugin.yml file and was excluded." +
-                            " Provide additional information in /autoplug/plugins.yml.");
-                } else if (installedPlugin.getAuthor() == null || installedPlugin.getAuthor().trim().isEmpty()) {
-                    exclude.setValues("true");
-                    this.addWarning("Plugin " + installedPlugin.getName() + " is missing 'author' or 'authors' in its plugin.yml file and was excluded." +
-                            " Provide additional information in /autoplug/plugins.yml.");
-                } else {
-                    // Probably first time using this plugin, thus no information available yet
-                    exclude.setValues("false");
+                String rawCustomProfile = trimOrNull(customProfile.asString());
+                if (rawCustomProfile != null) {
+                    String upperProf = rawCustomProfile.toUpperCase(Locale.ROOT);
+                    if (upperProf.equals(notifyProfile) || upperProf.equals(manualProfile) || upperProf.equals(automaticProfile)) {
+                        installedPlugin.customProfile = upperProf;
+                    } else {
+                        addWarning("Invalid custom-profile '" + rawCustomProfile + "' for plugin " + plName
+                                + " (expected NOTIFY, MANUAL or AUTOMATIC). Falling back to global profile.");
+                    }
                 }
 
-                if (exclude.asBoolean())
+                // Filter to single target plugin if requested (.check plugin <name> / .update plugin <name>)
+                if (targetPluginName != null && !plName.equalsIgnoreCase(targetPluginName.trim())) {
+                    continue;
+                }
+
+                // Check for missing plugin details without permanently flipping exclude=true (issue #196)
+                boolean hasSource = hasConfiguredSource(installedPlugin);
+                if (!hasSource && (installedPlugin.getVersion() == null || installedPlugin.getVersion().trim().isEmpty())) {
                     excludedPlugins.add(installedPlugin);
-                else
-                    includedPlugins.add(installedPlugin);
+                    this.addWarning("Plugin " + installedPlugin.getName() + " is missing 'version' in its plugin.yml file and was skipped." +
+                            " Provide an ID/source or version in /autoplug/plugins.yml.");
+                    continue;
+                }
+                if (!hasSource && (installedPlugin.getAuthor() == null || installedPlugin.getAuthor().trim().isEmpty())) {
+                    excludedPlugins.add(installedPlugin);
+                    this.addWarning("Plugin " + installedPlugin.getName() + " is missing 'author' or 'authors' in its plugin.yml file and was skipped." +
+                            " Provide an ID/source or author in /autoplug/plugins.yml.");
+                    continue;
+                }
+
+                // Issue #220: Skip checks on plugin files updated recently
+                if (!ignoreRecentUpdateSkip && skipRecentHours > 0 && !installedPlugin.forceUpdate
+                        && isRecentlyUpdated(new File(installedPlugin.getInstallationPath()), skipRecentHours, nowMs)) {
+                    skippedRecentCount++;
+                    addInfo("Skipped '" + plName + "' (updated within the last " + skipRecentHours + "h).");
+                    continue;
+                }
+
+                includedPlugins.add(installedPlugin);
             } catch (DuplicateKeyException e) {
                 addWarning(new BWarning(this, e, "Duplicate plugin '" + installedPlugin.getName() + "' (or plugin name from its plugin.yml) found in your plugins directory. " +
                         "Its recommended to remove it."));
@@ -259,36 +302,22 @@ public class TaskPluginsUpdater extends BThread {
         if (pluginsConfig.keep_removed.asBoolean())
             pluginsConfig.save();
         else {
-            pluginsConfig.save(true); // This overwrites the file and removes everything else that wasn't added via the add method before.
+            pluginsConfig.save(true);
         }
 
-        // TODO DO COOL-DOWN CHECK STUFF LOCALLY
-        /*
-        long msLeft = online_dis.readLong(); // 0 if the last plugins check was over 4 hours ago, else it returns the time left, till a new check is allowed
-        if (msLeft != 0) {
-            skip("Skipped. Cool-down still active (" + (msLeft / 60000) + " minutes remaining).");
-            return;
-        }
-
-         */
-
-        // First we get the latest plugin details from the yml config.
-        // The minimum required information is:
-        // name, version, and author. Otherwise they won't get update-checked by AutoPlug (and are not inside the list below).
         setStatus("Fetching latest plugin data...");
         int includedSize = includedPlugins.size();
-        if (includedSize == 0)
+        if (includedSize == 0) {
+            if (targetPluginName != null) {
+                throw new Exception("Plugin '" + targetPluginName + "' was not found in " + updaterConfig.plugins_updater_path.asString() + "!");
+            }
+            if (skippedRecentCount > 0) {
+                finish("Skipped all " + skippedRecentCount + " plugin(s) updated within the last " + skipRecentHours + "h.");
+                return;
+            }
             throw new Exception("No plugins found in " + updaterConfig.plugins_updater_path.asString() + "! Nothing to check...");
+        }
         setMax(includedSize);
-
-        // TODO USE THIS FOR RESULT REPORT
-        int sizeCustomPlugins = 0;
-        int sizeJenkinsPlugins = 0;
-        int sizeGithubPlugins = 0;
-        int sizeSpigotPlugins = 0;
-        int sizeBukkitPlugins = 0;
-        int sizeModrinthPlugins = 0;
-        int sizeUnknownPlugins = 0;
 
         ExecutorService executorService;
         if (updaterConfig.plugins_updater_async.asBoolean())
@@ -296,42 +325,46 @@ public class TaskPluginsUpdater extends BThread {
         else
             executorService = Executors.newSingleThreadExecutor();
         List<Future<SearchResult>> activeFutures = new ArrayList<>();
-        UpdaterConfig updaterConfig = new UpdaterConfig();
 
         String mcVersion = updaterConfig.plugins_updater_version.asString();
-        if (mcVersion == null) updaterConfig.server_updater_version.asString();
-        if (mcVersion == null) mcVersion = Server.getMCVersion();
-
-        List<String> loaders = new InstalledPluginLoader(updaterConfig.server_software.asString()).getLoaderList();
-
-        for (MinecraftPlugin pl :
-                includedPlugins) {
+        if (mcVersion == null) mcVersion = updaterConfig.server_updater_version.asString();
+        if (mcVersion == null) {
             try {
-                setStatus("Initialising update check for  " + pl.getName() + "...");
-                if (pl.customCheckURL != null) { // Custom Check
-                    sizeCustomPlugins++;
+                mcVersion = Server.getMCVersion();
+            } catch (Exception ignored) {
+            }
+        }
+        boolean strictVersionCheck = updaterConfig.plugins_updater_strict_version_check.asBoolean();
+        String serverSoftware = updaterConfig.server_software.asString();
+        List<String> loaders = new InstalledPluginLoader(serverSoftware != null ? serverSoftware : "paper").getLoaderList();
+        final String finalMcVersion = mcVersion;
+
+        for (MinecraftPlugin pl : includedPlugins) {
+            try {
+                setStatus("Initialising update check for " + pl.getName() + "...");
+                if (pl.customCheckURL != null) {
                     activeFutures.add(executorService.submit(() -> new ResourceFinder().findByCustomCheckURL(pl)));
-                } else if (pl.getJenkinsProjectUrl() != null) { // JENKINS PLUGIN
-                    sizeJenkinsPlugins++;
+                } else if (pl.getJenkinsProjectUrl() != null) {
                     activeFutures.add(executorService.submit(() -> new ResourceFinder().findByJenkinsUrl(pl)));
-                } else if (pl.getGithubRepoName() != null) { // GITHUB PLUGIN
-                    sizeGithubPlugins++;
+                } else if (pl.mavenRepoUrl != null) {
+                    activeFutures.add(executorService.submit(() -> new ResourceFinder().findByMaven(pl)));
+                } else if (pl.getGithubRepoName() != null) {
                     activeFutures.add(executorService.submit(() -> new ResourceFinder().findByGithubUrl(pl)));
+                } else if (pl.hangarId != null) {
+                    activeFutures.add(executorService.submit(() -> new ResourceFinder().findPluginByHangarId(pl, serverSoftware, finalMcVersion, strictVersionCheck)));
                 } else if (pl.getSpigotId() != 0) {
-                    sizeSpigotPlugins++; // SPIGOT PLUGIN
-                    activeFutures.add(executorService.submit(() -> new ResourceFinder().findPluginBySpigotId(pl)));
+                    activeFutures.add(executorService.submit(() -> new ResourceFinder().findPluginBySpigotId(pl, finalMcVersion, strictVersionCheck)));
                 } else if (pl.getBukkitId() != 0) {
-                    sizeBukkitPlugins++; // BUKKIT PLUGIN
-                    pl.setIgnoreContentType(true); // TODO temporary workaround for xamazon-json content type curseforge/bukkit issue: https://github.com/Osiris-Team/AutoPlug-Client/issues/109
-                    activeFutures.add(executorService.submit(() -> new ResourceFinder().findPluginByBukkitId(pl)));
-                } else if (pl.getModrinthId() != null) { // MODRINTH PLUGIN
-                    sizeModrinthPlugins++;
-                    String finalMcVersion = mcVersion;
+                    pl.setIgnoreContentType(true);
+                    activeFutures.add(executorService.submit(() -> new ResourceFinder().findPluginByBukkitId(pl, finalMcVersion, strictVersionCheck)));
+                } else if (pl.getModrinthId() != null) {
                     activeFutures.add(executorService.submit(() -> new ResourceFinder().findPluginByModrinthId(loaders, pl, finalMcVersion)));
+                } else if (pl.getCustomDownloadURL() != null) {
+                    // Issue #227: custom-download-url only -> download & compare SHA-256 hash
+                    activeFutures.add(executorService.submit(() -> new ResourceFinder().findByCustomDownloadURL(pl)));
                 } else {
-                    sizeUnknownPlugins++; // UNKNOWN PLUGIN
-                    pl.setIgnoreContentType(true); // TODO temporary workaround for xamazon-json content type curseforge/bukkit issue: https://github.com/Osiris-Team/AutoPlug-Client/issues/109
-                    activeFutures.add(executorService.submit(() -> new ResourceFinder().findUnknownSpigotPlugin(pl)));
+                    pl.setIgnoreContentType(true);
+                    activeFutures.add(executorService.submit(() -> new ResourceFinder().findUnknownSpigotPlugin(pl, finalMcVersion, strictVersionCheck)));
                 }
             } catch (Exception e) {
                 this.getWarnings().add(new BWarning(this, e, "Critical error while searching for update for '" + pl.getName() + "' plugin!"));
@@ -342,8 +375,7 @@ public class TaskPluginsUpdater extends BThread {
         while (!activeFutures.isEmpty()) {
             Thread.sleep(250);
             Future<SearchResult> finishedFuture = null;
-            for (Future<SearchResult> future :
-                    activeFutures) {
+            for (Future<SearchResult> future : activeFutures) {
                 if (future.isDone()) {
                     finishedFuture = future;
                     break;
@@ -356,20 +388,15 @@ public class TaskPluginsUpdater extends BThread {
                 results.add(result);
                 MinecraftPlugin pl = result.getPlugin();
                 SearchResult.Type code = result.type;
-                String type = result.getDownloadType(); // The file type to download (Note: When 'external' is returned nothing will be downloaded. Working on a fix for this!)
-                String latest = result.getLatestVersion(); // The latest version as String
-                String downloadUrl = result.getDownloadUrl(); // The download url for the latest version
                 String resultSpigotId = result.getSpigotId();
                 String resultBukkitId = result.getBukkitId();
                 this.setStatus("Checked '" + pl.getName() + "' plugin (" + results.size() + "/" + includedSize + ")");
                 if (code == SearchResult.Type.UP_TO_DATE || code == SearchResult.Type.UPDATE_AVAILABLE) {
-
                     if (code == SearchResult.Type.UPDATE_AVAILABLE && pl.isPremium())
                         getWarnings().add(new BWarning(this,
                                 result.getPlugin().getName() + " (" + result.getLatestVersion() + ") is a premium plugin and thus not supported by the regular plugin updater!"));
                     else
                         doDownloadLogic(pl, result);
-
                 } else if (code == SearchResult.Type.API_ERROR)
                     if (result.getException() != null)
                         getWarnings().add(new BWarning(this, result.getException(), "There was an api-error for " + pl.getName() + "!"));
@@ -382,21 +409,20 @@ public class TaskPluginsUpdater extends BThread {
 
                 try {
                     YamlSection mSpigotId = pluginsConfig.get(pluginsConfigName, pl.getName(), "spigot-id");
-                    if (resultSpigotId != null
-                            && (mSpigotId.asString() == null || mSpigotId.asInt() == 0)) // Because we can get a "null" string from the server
+                    if (resultSpigotId != null && mSpigotId != null
+                            && (mSpigotId.asString() == null || mSpigotId.asInt() == 0))
                         mSpigotId.setValues(resultSpigotId);
 
                     YamlSection mBukkitId = pluginsConfig.get(pluginsConfigName, pl.getName(), "bukkit-id");
-                    if (resultBukkitId != null
-                            && (mSpigotId.asString() == null || mSpigotId.asInt() == 0)) // Because we can get a "null" string from the server
+                    if (resultBukkitId != null && mBukkitId != null
+                            && (mBukkitId.asString() == null || mBukkitId.asInt() == 0))
                         mBukkitId.setValues(resultBukkitId);
-
-                    // The config gets saved at the end of the runAtStart method.
                 } catch (Exception e) {
                     getWarnings().add(new BWarning(this, e));
                 }
             }
         }
+        executorService.shutdown();
 
         pluginsConfig.save();
 
@@ -404,8 +430,7 @@ public class TaskPluginsUpdater extends BThread {
         while (!downloadTasksList.isEmpty()) {
             Thread.sleep(1000);
             TaskPluginDownload finishedDownloadTask = null;
-            for (TaskPluginDownload task :
-                    downloadTasksList) {
+            for (TaskPluginDownload task : downloadTasksList) {
                 if (!task.isAlive()) {
                     finishedDownloadTask = task;
                     break;
@@ -415,8 +440,7 @@ public class TaskPluginsUpdater extends BThread {
             if (finishedDownloadTask != null) {
                 downloadTasksList.remove(finishedDownloadTask);
                 SearchResult matchingResult = null;
-                for (SearchResult result :
-                        results) {
+                for (SearchResult result : results) {
                     if (result.getPlugin().getName().equals(finishedDownloadTask.getPlName())) {
                         matchingResult = result;
                         break;
@@ -432,16 +456,17 @@ public class TaskPluginsUpdater extends BThread {
                     matchingResult.type = SearchResult.Type.UPDATE_INSTALLED;
                     YamlSection jenkinsBuildId = pluginsConfig.get(
                             pluginsConfigName, finishedDownloadTask.getPlName(), "alternatives", "jenkins", "build-id");
-                    jenkinsBuildId.setValues(String.valueOf(finishedDownloadTask.searchResult.jenkinsId));
+                    if (jenkinsBuildId != null && finishedDownloadTask.searchResult.jenkinsId > 0)
+                        jenkinsBuildId.setValues(String.valueOf(finishedDownloadTask.searchResult.jenkinsId));
                     YamlSection version = pluginsConfig.get(
                             pluginsConfigName, finishedDownloadTask.getPlName(), "version");
-                    version.setValues(finishedDownloadTask.searchResult.getLatestVersion());
+                    if (version != null && finishedDownloadTask.searchResult.getLatestVersion() != null)
+                        version.setValues(finishedDownloadTask.searchResult.getLatestVersion());
                 }
-
             }
         }
 
-        if (new WebConfig().send_plugins_updater_results.asBoolean()) {
+        if (targetPluginName == null && new WebConfig().send_plugins_updater_results.asBoolean()) {
             setStatus("Sending update check results to AutoPlug-Web...");
             try {
                 new ConPluginsUpdateResult(results, excludedPlugins)
@@ -458,13 +483,55 @@ public class TaskPluginsUpdater extends BThread {
         } else {
             finish("Checked " + results.size() + "/" + includedSize + " plugins.");
         }
-
     }
 
     /**
-     * @return null if all keys of this map have usages below the minimum and
-     * the keys are "null" or "0".
+     * Returns true if the plugin has any explicit update source configured in plugins.yml (issue #196, #227).
      */
+    public static boolean hasConfiguredSource(@NotNull MinecraftPlugin pl) {
+        return (pl.getJenkinsArtifactName() != null && pl.getJenkinsProjectUrl() != null)
+                || (pl.getGithubRepoName() != null && !pl.getGithubRepoName().isEmpty())
+                || pl.getSpigotId() != 0
+                || pl.getBukkitId() != 0
+                || (pl.getModrinthId() != null && !pl.getModrinthId().isEmpty())
+                || (pl.hangarId != null && !pl.hangarId.isEmpty())
+                || (pl.mavenRepoUrl != null && !pl.mavenRepoUrl.isEmpty())
+                || (pl.getCustomCheckURL() != null && !pl.getCustomCheckURL().isEmpty())
+                || (pl.getCustomDownloadURL() != null && !pl.getCustomDownloadURL().isEmpty());
+    }
+
+    /**
+     * Resolves the effective update profile for a plugin: per-plugin {@code custom-profile} overrides
+     * the global profile unless an explicit command override (like {@code .update plugins}) was supplied (issue #61).
+     */
+    public static String resolveEffectiveProfile(String customProfile, String globalProfile, String commandOverride) {
+        if (commandOverride != null && !commandOverride.trim().isEmpty()) {
+            return commandOverride.trim().toUpperCase(Locale.ROOT);
+        }
+        if (customProfile != null && !customProfile.trim().isEmpty()) {
+            String upper = customProfile.trim().toUpperCase(Locale.ROOT);
+            if ("NOTIFY".equals(upper) || "MANUAL".equals(upper) || "AUTOMATIC".equals(upper)) {
+                return upper;
+            }
+        }
+        return globalProfile;
+    }
+
+    /**
+     * Returns true if {@code jarFile} was modified within the last {@code skipHours} hours (issue #220).
+     */
+    public static boolean isRecentlyUpdated(File jarFile, int skipHours, long nowMs) {
+        if (jarFile == null || !jarFile.isFile() || skipHours <= 0) return false;
+        long ageMs = nowMs - jarFile.lastModified();
+        return ageMs >= 0 && ageMs < (skipHours * 3600_000L);
+    }
+
+    private static String trimOrNull(String s) {
+        if (s == null) return null;
+        String t = s.trim();
+        return t.isEmpty() ? null : t;
+    }
+
     private Entry getValidEntryWithMostUsages(HashSet<Entry> _set, int minUsages) {
         Entry[] entries = new QuickSort().sort(_set.toArray(new Entry[0]), (thisEl, otherEl) -> {
             int thisUsage = ((Entry) thisEl.obj).usage;
@@ -473,7 +540,6 @@ public class TaskPluginsUpdater extends BThread {
         });
         for (int i = entries.length - 1; i >= 0; i--) {
             int usages = entries[i].usage;
-            // If the entry with most usages doesn't exceed the minimum we can directly return null
             if (usages < minUsages) return null;
             String key = entries[i].key;
             if (!Objects.equals(key, "null") && !Objects.equals(key, "0"))
@@ -484,66 +550,60 @@ public class TaskPluginsUpdater extends BThread {
 
     private void doDownloadLogic(@NotNull MinecraftPlugin pl, SearchResult result) {
         SearchResult.Type code = result.type;
-        String type = result.getDownloadType(); // The file type to download (Note: When 'external' is returned nothing will be downloaded. Working on a fix for this!)
-        String latest = result.getLatestVersion(); // The latest version as String
-        String downloadUrl = result.getDownloadUrl(); // The download url for the latest version
-        String resultSpigotId = result.getSpigotId();
-        String resultBukkitId = result.getBukkitId();
+        String type = result.getDownloadType();
+        String latest = result.getLatestVersion();
+        String downloadUrl = result.getDownloadUrl();
         if (pl.getCustomDownloadURL() != null) downloadUrl = pl.getCustomDownloadURL();
 
         if (pl.forceUpdate && code == SearchResult.Type.UP_TO_DATE)
             code = SearchResult.Type.UPDATE_AVAILABLE;
 
         if (code == SearchResult.Type.UP_TO_DATE) {
-            //getSummary().add("Plugin " +pl.getName()+ " is already on the latest version (" + pl.getVersion() + ")"); // Only for testing right now
-        } else {
-            updatesAvailable++;
-
-            try {
-                // Update the in-memory config
-                YamlSection mLatest = pluginsConfig.get(pluginsConfigName, pl.getName(), "latest-version");
-                mLatest.setValues(latest); // Gets saved later
-            } catch (Exception e) {
-                getWarnings().add(new BWarning(this, e));
-            }
-
-            if (userProfile.equals(notifyProfile)) {
-                addInfo("NOTIFY: Plugin '" + pl.getName() + "' has an update available (" + pl.getVersion() + " -> " + latest + "). Download url: " + downloadUrl);
-            } else {
-                if (type.equals(".jar") || type.equals("external")) { // Note that "external" support is kind off random and strongly dependent on what spigot devs are doing
-                    // Make sure that plName and plLatestVersion do not contain any slashes (/ or \) that could break the file name
-                    UtilsFile utilsFile = new UtilsFile();
-                    pl.setName(utilsFile.getValidFileName(pl.getName()));
-                    latest = utilsFile.getValidFileName(latest);
-                    if (!pl.isPremium()) {
-                        if (userProfile.equals(manualProfile)) {
-                            File cache_dest = new File(GD.WORKING_DIR + "/autoplug/downloads/" + pl.getName() + "[" + latest + "].jar");
-                            TaskPluginDownload task = new TaskPluginDownload("PluginDownloader", getManager(), pl.getName(), latest, downloadUrl, pl.getIgnoreContentType(), userProfile, cache_dest);
-                            task.plugin = pl;
-                            task.searchResult = result;
-                            downloadTasksList.add(task);
-                            task.start();
-                        } else {
-                            File oldPl = new File(pl.getInstallationPath());
-                            File dest = new File(GD.WORKING_DIR + "/plugins/" + pl.getName() + "-LATEST-" + "[" + latest + "]" + ".jar");
-                            TaskPluginDownload task = new TaskPluginDownload("PluginDownloader", getManager(), pl.getName(), latest, downloadUrl, pl.getIgnoreContentType(), userProfile, dest, oldPl);
-                            task.plugin = pl;
-                            task.searchResult = result;
-                            downloadTasksList.add(task);
-                            task.start();
-                        }
-                    }
-                } else
-                    getWarnings().add(new BWarning(this, new Exception("Failed to download plugin update(" + latest + ") for " + pl.getName() + " because of unsupported type: " + type)));
-            }
+            return;
         }
 
+        updatesAvailable++;
+        try {
+            YamlSection mLatest = pluginsConfig.get(pluginsConfigName, pl.getName(), "latest-version");
+            if (mLatest != null && latest != null) mLatest.setValues(latest);
+        } catch (Exception e) {
+            getWarnings().add(new BWarning(this, e));
+        }
+
+        String effectiveProfile = resolveEffectiveProfile(pl.customProfile, userProfile, profileOverride);
+
+        if (effectiveProfile.equals(notifyProfile)) {
+            addInfo("NOTIFY: Plugin '" + pl.getName() + "' has an update available (" + pl.getVersion() + " -> " + latest + "). Download url: " + downloadUrl);
+        } else {
+            if (type != null && (type.equals(".jar") || type.equals(".zip") || type.equals(".gz") || type.equals("external"))) {
+                UtilsFile utilsFile = new UtilsFile();
+                pl.setName(utilsFile.getValidFileName(pl.getName()));
+                latest = utilsFile.getValidFileName(latest);
+                if (!pl.isPremium()) {
+                    File pluginsDir = FileManager.convertRelativeToAbsolutePath(updaterConfig.plugins_updater_path.asString());
+                    if (effectiveProfile.equals(manualProfile)) {
+                        File cache_dest = new File(GD.WORKING_DIR + "/autoplug/downloads/" + pl.getName() + "[" + latest + "].jar");
+                        TaskPluginDownload task = new TaskPluginDownload("PluginDownloader", getManager(), pl.getName(), latest, downloadUrl, pl.getIgnoreContentType(), effectiveProfile, cache_dest);
+                        task.plugin = pl;
+                        task.searchResult = result;
+                        downloadTasksList.add(task);
+                        task.start();
+                    } else {
+                        File oldPl = new File(pl.getInstallationPath());
+                        File dest = new File(pluginsDir, pl.getName() + "-LATEST-" + "[" + latest + "]" + ".jar");
+                        TaskPluginDownload task = new TaskPluginDownload("PluginDownloader", getManager(), pl.getName(), latest, downloadUrl, pl.getIgnoreContentType(), effectiveProfile, dest, oldPl);
+                        task.plugin = pl;
+                        task.searchResult = result;
+                        downloadTasksList.add(task);
+                        task.start();
+                    }
+                }
+            } else {
+                getWarnings().add(new BWarning(this, new Exception("Failed to download plugin update(" + latest + ") for " + pl.getName() + " because of unsupported type: " + type)));
+            }
+        }
     }
 
-    /**
-     * Returns a list containing only plugins, that contain all the information needed to perform a search. <br>
-     * That means, that a plugin must have its name, its authors name and its version in its plugin.yml file.
-     */
     @NotNull
     public List<MinecraftPlugin> getIncludedPlugins() {
         return includedPlugins;
@@ -554,9 +614,6 @@ public class TaskPluginsUpdater extends BThread {
         return excludedPlugins;
     }
 
-    /**
-     * Returns a list containing all plugins found in the /plugins directory. <br>
-     */
     @NotNull
     public List<MinecraftPlugin> getAllPlugins() {
         return allPlugins;
@@ -571,5 +628,4 @@ public class TaskPluginsUpdater extends BThread {
             this.usage = usage;
         }
     }
-
 }

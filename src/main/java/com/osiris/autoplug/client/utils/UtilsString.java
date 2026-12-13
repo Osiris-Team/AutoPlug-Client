@@ -23,7 +23,7 @@ public class UtilsString {
         List<String> list = new ArrayList<>();
         int countQuotes = 0;
         for (int i = 0; i < s.length(); i++) {
-            char c = (char) s.codePointAt(i);
+            char c = s.charAt(i);
             if (c == '\"') countQuotes++;
         }
         if (countQuotes == 0) {
@@ -40,7 +40,7 @@ public class UtilsString {
         int iLastOpenQuote = 0;
         int iLastSpace = 0;
         for (int i = 0; i < s.length(); i++) {
-            char c = (char) s.codePointAt(i);
+            char c = s.charAt(i);
             if (c == ' ') {
                 if (!isInQuote) {
                     if (iLastSpace != -1)

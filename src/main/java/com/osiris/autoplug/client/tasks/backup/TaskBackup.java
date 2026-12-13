@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021-2024 Osiris-Team.
+ * Copyright (c) 2021-2026 Osiris-Team.
  * All rights reserved.
  *
  * This software is copyrighted work, licensed under the terms
@@ -23,17 +23,20 @@ import net.lingala.zip4j.model.ExcludeFileFilter;
 import net.lingala.zip4j.model.ZipParameters;
 import net.lingala.zip4j.progress.ProgressMonitor;
 import org.apache.commons.io.FileUtils;
-import org.apache.commons.io.filefilter.AgeFileFilter;
 import org.apache.commons.lang.time.DateUtils;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.text.SimpleDateFormat;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.Date;
-import java.util.Iterator;
-import java.util.List;
+import java.util.*;
+import java.util.zip.CRC32;
 
 public class TaskBackup extends BThread {
 
@@ -61,6 +64,7 @@ public class TaskBackup extends BThread {
         SystemConfig systemConfig = new SystemConfig();
         systemConfig.lockFile();
         systemConfig.load();
+        String previousCrc = systemConfig.last_backup_crc32.asString();
         // Do cool-down check stuff
         if (!ignoreCooldown) {
             String format = "dd/MM/yyyy HH:mm:ss";
@@ -77,33 +81,61 @@ public class TaskBackup extends BThread {
             systemConfig.timestamp_last_backup.setValues(LocalDateTime.now().format(DateTimeFormatter.ofPattern(format)));
             systemConfig.save(); // Save the current timestamp to file
             systemConfig.unlockFile();
+        } else {
+            systemConfig.unlockFile();
+        }
+
+        if (!config.backup.asBoolean()) {
+            skip();
+            finish();
+            return;
         }
 
         autoplug_backups = new UtilsFile().pathToFile(config.backup_path.asString());
         autoplug_backups.mkdirs();
 
-        String server_backup_dest = autoplug_backups.getAbsolutePath() + "/" + formattedDate + "-BACKUP.zip";
-        int max_days_server = config.backup_max_days.asInt();
+        List<File> filesToBackup = new ArrayList<>();
+        if (config.backup_include.asBoolean()) filesToBackup.addAll(config.getIncludedFiles());
+        List<File> excludedFiles = config.backup_exclude.asBoolean() ? config.getExcludedFiles() : Collections.emptyList();
 
-        //Removes files older than user defined days
+        // Issue #216: Parity check (CRC-32) before creating a new backup
+        String computedCrc = null;
+        if (config.backup_parity_check.asBoolean()) {
+            setStatus("Running CRC-32 parity check...");
+            computedCrc = computeBackupCrc32(filesToBackup, excludedFiles);
+            List<File> existingBackups = listBackupEntries(autoplug_backups);
+            if (!existingBackups.isEmpty() && computedCrc.equals(previousCrc)) {
+                this.skip("Skipped backup. No file changes detected (CRC-32 parity unchanged: " + computedCrc + ").");
+                return;
+            }
+        }
+
+        int max_days_server = config.backup_max_days.asInt();
+        // Removes backup files & directories older than user defined days
         if (max_days_server <= 0) {
             setStatus("Skipping delete of older backups...");
         } else {
-            Date oldestAllowedFileDate = DateUtils.addDays(new Date(), -max_days_server); //minus days from current date
-            Iterator<File> filesToDelete = FileUtils.iterateFiles(autoplug_backups, new AgeFileFilter(oldestAllowedFileDate), null);
-            //if deleting subdirs, replace null above with TrueFileFilter.INSTANCE
-            int deleted_files = 0;
-            while (filesToDelete.hasNext()) {
-                deleted_files++;
-                FileUtils.deleteQuietly(filesToDelete.next());
-                setStatus("Deleting backups older than " + max_days_server + " days... Deleted: " + deleted_files + " zips");
-            }  //I don't want an exception if a file is not deleted. Otherwise use filesToDelete.next().delete() in a try/catch
-            setStatus("Deleting backups older than " + max_days_server + " days... Deleted: " + deleted_files + " zips");
+            Date oldestAllowedFileDate = DateUtils.addDays(new Date(), -max_days_server);
+            int deleted_files = deleteBackupsOlderThan(autoplug_backups, oldestAllowedFileDate);
+            setStatus("Deleting backups older than " + max_days_server + " days... Deleted: " + deleted_files + " backups");
         }
+
+        // Issue #226: Keep at most max-saves backups (delete oldest before creating the new one)
+        int maxSaves = config.backup_max_saves.asInt();
+        if (maxSaves > 0) {
+            int deletedExcess = pruneExcessBackups(autoplug_backups, maxSaves);
+            if (deletedExcess > 0) {
+                setStatus("Deleted " + deletedExcess + " oldest backup(s) to respect max-saves=" + maxSaves);
+            }
+        }
+
         Thread.sleep(1000);
 
-
-        if (config.backup.asBoolean()) {
+        boolean compress = config.backup_compress.asBoolean();
+        File backupOutput;
+        if (compress) {
+            String server_backup_dest = autoplug_backups.getAbsolutePath() + "/" + formattedDate + "-BACKUP.zip";
+            backupOutput = new File(server_backup_dest);
             setStatus("Creating backup zip...");
             ZipFile zip = new ZipFile(server_backup_dest);
             ProgressMonitor progress = zip.getProgressMonitor();
@@ -118,18 +150,14 @@ public class TaskBackup extends BThread {
                     addWarning(new BWarning(this, e));
                 }
             }).start();
-            List<File> filesToBackup = new ArrayList<>();
 
-            if (config.backup_include.asBoolean()) filesToBackup.addAll(config.getIncludedFiles());
             if (config.backup_exclude.asBoolean()) {
-                List<File> excludedFiles = config.getExcludedFiles();
-                for (File file :
-                        excludedFiles) {
+                for (File file : excludedFiles) {
                     AL.debug(this.getClass(), "Excluded '" + file.getName() + "' from backup. Full path: " + file.getAbsolutePath());
                 }
                 ExcludeFileFilter excludeFileFilter = excludedFiles::contains;
                 setMax(filesToBackup.size());
-                for (File file : filesToBackup) { //Add each file to the zip
+                for (File file : filesToBackup) { // Add each file to the zip
                     try {
                         ZipParameters zipParameters = new ZipParameters();
                         zipParameters.setExcludeFileFilter(excludeFileFilter);
@@ -144,7 +172,7 @@ public class TaskBackup extends BThread {
                 }
             } else {
                 setMax(filesToBackup.size());
-                for (File file : filesToBackup) { //Add each file to the zip
+                for (File file : filesToBackup) { // Add each file to the zip
                     try {
                         if (file.isDirectory())
                             zip.addFolder(file);
@@ -156,26 +184,49 @@ public class TaskBackup extends BThread {
                     step();
                 }
             }
+        } else {
+            // Issue #138: Uncompressed directory backup
+            backupOutput = new File(autoplug_backups, formattedDate + "-BACKUP");
+            setStatus("Creating uncompressed backup folder...");
+            setMax(Math.max(1, filesToBackup.size()));
+            copyUncompressedBackup(filesToBackup, excludedFiles, backupOutput, (file, err) ->
+                    getWarnings().add(new BWarning(this, err, "Failed to copy " + file.getName() + " to backup folder.")));
+            step();
+        }
 
-            //Upload
-            if (config.backup_upload.asBoolean()) {
+        // Persist updated CRC-32 if parity check is enabled
+        if (computedCrc != null) {
+            try {
+                systemConfig.lockFile();
+                systemConfig.load();
+                systemConfig.last_backup_crc32.setValues(computedCrc);
+                systemConfig.save();
+            } finally {
+                systemConfig.unlockFile();
+            }
+        }
 
+        // Upload
+        if (config.backup_upload.asBoolean()) {
+            if (!compress && backupOutput.isDirectory()) {
+                getWarnings().add(new BWarning(this, "Upload of uncompressed backup directories is not supported directly; enable compress: true to upload as zip."));
+            } else {
                 setStatus("Uploading server-files backup...");
 
-                if(config.backup_upload_alternatives_google_drive_enable.asBoolean()){
-                    try{
+                if (config.backup_upload_alternatives_google_drive_enable.asBoolean()) {
+                    try {
                         BackupGoogleDrive backupGoogleDrive = new BackupGoogleDrive();
-                        backupGoogleDrive.uploadToGoogleDrive(zip.getFile(), config);
+                        backupGoogleDrive.uploadToGoogleDrive(backupOutput, config);
                     } catch (Exception e) {
                         getWarnings().add(new BWarning(this, e, "Failed to upload backup."));
                     }
-                } else{
+                } else {
                     Upload upload = new Upload(config.backup_upload_host.asString(),
                             config.backup_upload_port.asInt(),
                             config.backup_upload_user.asString(),
                             config.backup_upload_password.asString(),
                             config.backup_upload_path.asString(),
-                            zip.getFile());
+                            backupOutput);
 
                     String rsa = config.backup_upload_rsa.asString();
                     try {
@@ -183,28 +234,184 @@ public class TaskBackup extends BThread {
                         else upload.sftp(rsa.trim());
 
                         if (config.backup_upload_delete_on_complete.asBoolean())
-                            zip.getFile().delete();
+                            FileUtils.deleteQuietly(backupOutput);
                     } catch (Exception e) {
                         getWarnings().add(new BWarning(this, e, "Failed to upload backup."));
                     }
                 }
-
-                if (getWarnings().size() > 0)
-                    setStatus("Completed backup & upload (" + getWarnings().size() + " warnings).");
-                else
-                    setStatus("Completed backup & upload.");
-            } else {
-                if (getWarnings().size() > 0)
-                    setStatus("Completed backup & skipped upload (" + getWarnings().size() + " warnings).");
-                else
-                    setStatus("Completed backup & skipped upload.");
             }
 
-            AL.debug(this.getClass(), "Created backup at: " + server_backup_dest);
-        } else
-            skip();
+            if (getWarnings().size() > 0)
+                setStatus("Completed backup & upload (" + getWarnings().size() + " warnings).");
+            else
+                setStatus("Completed backup & upload.");
+        } else {
+            if (getWarnings().size() > 0)
+                setStatus("Completed backup & skipped upload (" + getWarnings().size() + " warnings).");
+            else
+                setStatus("Completed backup & skipped upload.");
+        }
 
+        AL.debug(this.getClass(), "Created backup at: " + backupOutput.getAbsolutePath());
         finish();
+    }
+
+    /**
+     * Lists existing backup artifacts (zip files and uncompressed -BACKUP folders) in {@code backupDir}.
+     */
+    public static List<File> listBackupEntries(File backupDir) {
+        List<File> entries = new ArrayList<>();
+        if (backupDir == null || !backupDir.isDirectory()) return entries;
+        File[] children = backupDir.listFiles();
+        if (children == null) return entries;
+        for (File f : children) {
+            if (f.isFile() && f.getName().endsWith(".zip")) {
+                entries.add(f);
+            } else if (f.isDirectory() && f.getName().endsWith("-BACKUP")) {
+                entries.add(f);
+            }
+        }
+        return entries;
+    }
+
+    /**
+     * Deletes backup files and uncompressed backup directories older than {@code oldestAllowedDate}.
+     */
+    public static int deleteBackupsOlderThan(File backupDir, Date oldestAllowedDate) {
+        int deleted = 0;
+        long cutoff = oldestAllowedDate.getTime();
+        for (File entry : listBackupEntries(backupDir)) {
+            if (entry.lastModified() < cutoff) {
+                if (FileUtils.deleteQuietly(entry)) deleted++;
+            }
+        }
+        return deleted;
+    }
+
+    /**
+     * Deletes the oldest backups in {@code backupDir} so that at most {@code maxSaves - 1} remain
+     * before a new backup is created (resulting in at most {@code maxSaves} after creation).
+     */
+    public static int pruneExcessBackups(File backupDir, int maxSaves) {
+        if (maxSaves <= 0) return 0;
+        List<File> entries = listBackupEntries(backupDir);
+        if (entries.size() < maxSaves) return 0;
+        entries.sort(Comparator.comparingLong(File::lastModified).thenComparing(File::getName));
+        int toDelete = entries.size() - maxSaves + 1;
+        int deleted = 0;
+        for (int i = 0; i < toDelete && i < entries.size(); i++) {
+            if (FileUtils.deleteQuietly(entries.get(i))) deleted++;
+        }
+        return deleted;
+    }
+
+    /**
+     * Copies included files and folders into {@code destDir} without compression, skipping {@code excludedFiles}.
+     */
+    public static void copyUncompressedBackup(List<File> includedFiles, List<File> excludedFiles, File destDir) throws IOException {
+        copyUncompressedBackup(includedFiles, excludedFiles, destDir, null);
+    }
+
+    public static void copyUncompressedBackup(List<File> includedFiles, List<File> excludedFiles, File destDir,
+                                              java.util.function.BiConsumer<File, Exception> errorHandler) throws IOException {
+        if (!destDir.exists() && !destDir.mkdirs()) {
+            throw new IOException("Failed to create uncompressed backup directory: " + destDir);
+        }
+        Set<Path> excludedPaths = normalizePaths(excludedFiles);
+        Path destNorm = destDir.toPath().toAbsolutePath().normalize();
+        excludedPaths.add(destNorm);
+
+        for (File source : includedFiles) {
+            if (source == null || !source.exists()) continue;
+            Path sourceNorm = source.toPath().toAbsolutePath().normalize();
+            if (isExcluded(sourceNorm, excludedPaths)) continue;
+            try {
+                if (source.isDirectory()) {
+                    copyDirectoryRecursive(sourceNorm, destDir.toPath().resolve(source.getName()), excludedPaths);
+                } else {
+                    Path target = destDir.toPath().resolve(source.getName());
+                    if (target.getParent() != null) Files.createDirectories(target.getParent());
+                    Files.copy(sourceNorm, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+                }
+            } catch (Exception e) {
+                if (errorHandler != null) errorHandler.accept(source, e);
+                else if (e instanceof IOException) throw (IOException) e;
+                else throw new IOException(e);
+            }
+        }
+    }
+
+    private static void copyDirectoryRecursive(Path sourceDir, Path targetDir, Set<Path> excludedPaths) throws IOException {
+        Files.createDirectories(targetDir);
+        File[] children = sourceDir.toFile().listFiles();
+        if (children == null) return;
+        for (File child : children) {
+            Path childNorm = child.toPath().toAbsolutePath().normalize();
+            if (isExcluded(childNorm, excludedPaths)) continue;
+            Path childTarget = targetDir.resolve(child.getName());
+            if (child.isDirectory()) {
+                copyDirectoryRecursive(childNorm, childTarget, excludedPaths);
+            } else if (child.isFile()) {
+                Files.copy(childNorm, childTarget, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES);
+            }
+        }
+    }
+
+    /**
+     * Computes a deterministic hex CRC-32 checksum over all included files (excluding {@code excludedFiles}).
+     */
+    public static String computeBackupCrc32(List<File> includedFiles, List<File> excludedFiles) throws IOException {
+        Set<Path> excludedPaths = normalizePaths(excludedFiles);
+        TreeSet<Path> uniqueFiles = new TreeSet<>();
+        for (File source : includedFiles) {
+            if (source == null || !source.exists()) continue;
+            collectFiles(source.toPath().toAbsolutePath().normalize(), excludedPaths, uniqueFiles);
+        }
+        CRC32 crc32 = new CRC32();
+        byte[] buffer = new byte[65536];
+        for (Path file : uniqueFiles) {
+            byte[] nameBytes = file.toString().getBytes(StandardCharsets.UTF_8);
+            crc32.update(nameBytes, 0, nameBytes.length);
+            crc32.update(0);
+            try (InputStream in = Files.newInputStream(file)) {
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    crc32.update(buffer, 0, read);
+                }
+            }
+            crc32.update(0);
+        }
+        return String.format("%08x", crc32.getValue());
+    }
+
+    private static void collectFiles(Path current, Set<Path> excludedPaths, Set<Path> out) {
+        if (isExcluded(current, excludedPaths)) return;
+        File f = current.toFile();
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children == null) return;
+            for (File child : children) {
+                collectFiles(child.toPath().toAbsolutePath().normalize(), excludedPaths, out);
+            }
+        } else if (f.isFile()) {
+            out.add(current);
+        }
+    }
+
+    private static Set<Path> normalizePaths(List<File> files) {
+        Set<Path> paths = new HashSet<>();
+        if (files == null) return paths;
+        for (File f : files) {
+            if (f != null) paths.add(f.toPath().toAbsolutePath().normalize());
+        }
+        return paths;
+    }
+
+    private static boolean isExcluded(Path candidate, Set<Path> excludedPaths) {
+        for (Path excluded : excludedPaths) {
+            if (candidate.startsWith(excluded)) return true;
+        }
+        return false;
     }
 
 }

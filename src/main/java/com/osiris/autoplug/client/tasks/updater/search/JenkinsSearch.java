@@ -77,15 +77,28 @@ public class JenkinsSearch {
                 }
             }
 
-            // Find artifact-name containing our provided artifact-name
+            // Find artifact-name containing our provided artifact-name (exact case first, then case-insensitive)
             for (JsonObject obj : sortedArtifactObjects) {
                 String n = obj.get("fileName").getAsString();
                 if (n.contains(providedArtifactName)) {
                     fileName = n;
-                    download_url = project_url + "/" + latest_build_id + "/artifact/" + obj.get("relativePath").getAsString();
+                    download_url = project_url + (project_url.endsWith("/") ? "" : "/") + latest_build_id + "/artifact/" + obj.get("relativePath").getAsString();
                     if (fileName.contains("."))
                         downloadType = fileName.substring(fileName.lastIndexOf("."));
                     break;
+                }
+            }
+            if (download_url == null && providedArtifactName != null) {
+                String lowerQuery = providedArtifactName.toLowerCase(java.util.Locale.ROOT);
+                for (JsonObject obj : sortedArtifactObjects) {
+                    String n = obj.get("fileName").getAsString();
+                    if (n.toLowerCase(java.util.Locale.ROOT).contains(lowerQuery)) {
+                        fileName = n;
+                        download_url = project_url + (project_url.endsWith("/") ? "" : "/") + latest_build_id + "/artifact/" + obj.get("relativePath").getAsString();
+                        if (fileName.contains("."))
+                            downloadType = fileName.substring(fileName.lastIndexOf("."));
+                        break;
+                    }
                 }
             }
 

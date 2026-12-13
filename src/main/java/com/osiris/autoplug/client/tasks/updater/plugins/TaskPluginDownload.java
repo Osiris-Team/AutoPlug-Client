@@ -134,9 +134,15 @@ public class TaskPluginDownload extends BThread {
         final String fileName = dest.getName();
         setStatus("Downloading " + fileName + " from " + source);
 
-        Request request = new Request.Builder().url(url)
-                .header("User-Agent", "AutoPlug-Client - https://autoplug.one")
-                .build();
+        Request.Builder requestBuilder = new Request.Builder().url(url)
+                .header("User-Agent", "AutoPlug-Client - https://autoplug.one");
+        if (com.osiris.autoplug.client.tasks.updater.search.GithubSearch.isTrustedGithubHost(url)) {
+            String token = com.osiris.autoplug.client.tasks.updater.search.GithubSearch.resolveGithubToken();
+            if (token != null && !token.isEmpty()) {
+                requestBuilder.header("Authorization", "Bearer " + token);
+            }
+        }
+        Request request = requestBuilder.build();
 
         try (DownloadProgress.Transfer transfer = DownloadProgress.begin("Downloading " + fileName, url);
              Response response = new OkHttpClient().newCall(request).execute()) {
@@ -160,14 +166,22 @@ public class TaskPluginDownload extends BThread {
                             && !body.contentType().subtype().equals("octet-stream")
             ))
                 throw new Exception("Download of '" + dest.getName() + "' failed because of invalid sub-content type: " + body.contentType().subtype());
-            // Zip/Tar support
+            // Zip/Tar support (issues #157, #258)
             boolean isZip = false, isTar = false;
-            if (body.contentType().subtype().equals("zip")) {
+            String subtype = body.contentType().subtype().toLowerCase(java.util.Locale.ROOT);
+            String lowerUrl = currentSource.toLowerCase(java.util.Locale.ROOT);
+            String resultTypeHint = (searchResult != null && searchResult.downloadType != null)
+                    ? searchResult.downloadType.toLowerCase(java.util.Locale.ROOT) : "";
+            if (subtype.equals("zip") || subtype.equals("x-zip-compressed")
+                    || resultTypeHint.equals(".zip") || lowerUrl.endsWith(".zip")) {
+                isZip = true;
                 dest = new File(dir + "/" + plName + "-[" + plLatestVersion + "].zip");
                 AL.debug(this.getClass(), "Downloading " + dest.getName() + " to '" + dest.getAbsolutePath() + "' from '" + currentSource + "'");
                 if (dest.exists()) dest.delete();
                 dest.createNewFile();
-            } else if (body.contentType().subtype().equals("x-gtar")) {
+            } else if (subtype.equals("x-gtar") || subtype.equals("gzip") || subtype.equals("x-gzip")
+                    || resultTypeHint.equals(".gz") || lowerUrl.endsWith(".tar.gz") || lowerUrl.endsWith(".tgz")) {
+                isTar = true;
                 dest = new File(dir + "/" + plName + "-[" + plLatestVersion + "].tar.gz");
                 AL.debug(this.getClass(), "Downloading " + dest.getName() + " to '" + dest.getAbsolutePath() + "' from '" + currentSource + "'");
                 if (dest.exists()) dest.delete();
@@ -200,31 +214,11 @@ public class TaskPluginDownload extends BThread {
             // Zip/Tar support
             if (isTar || isZip) {
                 setStatus("Unpacking " + fileName + "...");
-                Archiver archiver;
-                if (isTar)
-                    archiver = ArchiverFactory.createArchiver(ArchiveFormat.TAR, CompressionType.GZIP);
-                else // Zip
-                    archiver = ArchiverFactory.createArchiver(ArchiveFormat.ZIP);
+                String preferredHint = (plugin != null && plugin.getGithubAssetName() != null && !plugin.getGithubAssetName().isEmpty())
+                        ? plugin.getGithubAssetName() : this.plName;
                 File folder = new File(dir + "/" + plName + "-[" + plLatestVersion + "]");
-                if (folder.exists()) new UtilsFiles().forceDeleteDirectory(folder);
-                folder.mkdirs();
-                archiver.extract(dest, folder);
-                File[] files = folder.listFiles();
-                Double[] similarities = new Double[files.length];
-                String plName = // Remove any separator chars (-+_/\) from both plugin name and file name
-                        this.plName.replaceAll("[\\-\\+\\_\\/\\\\]", "").replace(" ", "");
-                for (int i = 0; i < files.length; i++) {
-                    File f = files[i];
-                    String name = f.getName().replaceAll("[0-9]", ""); // Remove numbers
-                    if (name.contains("."))
-                        name = name.substring(0, name.lastIndexOf(".")); // Remove file extension
-                    // Remove any separator chars (-+_/\) from both plugin name and file name
-                    name = name.replaceAll("[\\-\\+\\_]", "").replace(" ", "");
-                    similarities[i] = StringComparator.similarity(plName, name);
-                }
-                Arrays.sort(similarities);
-                dest = files[files.length - 1];
-                setStatus("Downloaded, unpacked " + fileName + " (" + downloadedFileSize / 1024 + "kb/" + completeFileSize / 1024 + "kb)" +
+                dest = extractBestJarFromArchive(dest, folder, isTar, preferredHint);
+                setStatus("Downloaded, unpacked " + fileName + " (" + downloadedFileSize / 1024 + "kb/" + Math.max(1, completeFileSize) / 1024 + "kb)" +
                         " and selected " + dest.getName());
             }
 
@@ -265,5 +259,77 @@ public class TaskPluginDownload extends BThread {
 
     public boolean isInstallSuccessful() {
         return isInstallSuccessful;
+    }
+
+    /**
+     * Extracts a ZIP or TAR.GZ archive into {@code extractDir} and returns the JAR file
+     * whose name best matches {@code preferredName} (issues #157, #258).
+     */
+    public static File extractBestJarFromArchive(File archiveFile, File extractDir, boolean isTar, String preferredName) throws Exception {
+        if (extractDir.exists()) new UtilsFiles().forceDeleteDirectory(extractDir);
+        extractDir.mkdirs();
+        java.nio.file.Path baseDirPath = extractDir.toPath().toAbsolutePath().normalize();
+        if (isTar) {
+            Archiver archiver = ArchiverFactory.createArchiver(ArchiveFormat.TAR, CompressionType.GZIP);
+            archiver.extract(archiveFile, extractDir);
+        } else {
+            // Safe ZIP extraction with Zip Slip path-traversal protection
+            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(archiveFile)) {
+                java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                    java.util.zip.ZipEntry entry = entries.nextElement();
+                    java.nio.file.Path resolved = baseDirPath.resolve(entry.getName()).normalize();
+                    if (!resolved.startsWith(baseDirPath)) {
+                        throw new SecurityException("Blocked Zip Slip path traversal entry: " + entry.getName());
+                    }
+                    if (entry.isDirectory()) {
+                        java.nio.file.Files.createDirectories(resolved);
+                    } else {
+                        if (resolved.getParent() != null) java.nio.file.Files.createDirectories(resolved.getParent());
+                        try (java.io.InputStream in = zip.getInputStream(entry)) {
+                            java.nio.file.Files.copy(in, resolved, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        }
+                    }
+                }
+            }
+        }
+
+        java.util.List<File> jarFiles = new java.util.ArrayList<>();
+        collectJarFiles(extractDir, jarFiles);
+        if (jarFiles.isEmpty()) {
+            throw new Exception("Archive '" + archiveFile.getName() + "' did not contain any .jar files!");
+        }
+        if (jarFiles.size() == 1) return jarFiles.get(0);
+
+        String cleanTarget = (preferredName == null ? "" : preferredName)
+                .replaceAll("[\\-\\+\\_\\/\\\\]", "").replace(" ", "").toLowerCase(java.util.Locale.ROOT);
+        File best = jarFiles.get(0);
+        double bestScore = -1.0;
+        for (File candidate : jarFiles) {
+            String raw = candidate.getName().toLowerCase(java.util.Locale.ROOT);
+            // Skip sources/javadoc jars if regular jars exist
+            if (raw.endsWith("-sources.jar") || raw.endsWith("-javadoc.jar")) continue;
+            String name = raw.replaceAll("[0-9]", "");
+            if (name.contains(".")) name = name.substring(0, name.lastIndexOf("."));
+            name = name.replaceAll("[\\-\\+\\_]", "").replace(" ", "");
+            double score = StringComparator.similarity(cleanTarget, name);
+            if (score > bestScore) {
+                bestScore = score;
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    private static void collectJarFiles(File dir, java.util.List<File> out) {
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        for (File f : children) {
+            if (f.isDirectory()) {
+                collectJarFiles(f, out);
+            } else if (f.isFile() && f.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".jar")) {
+                out.add(f);
+            }
+        }
     }
 }

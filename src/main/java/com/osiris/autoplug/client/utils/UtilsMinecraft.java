@@ -140,15 +140,19 @@ public class UtilsMinecraft {
                             name = nameRaw.getAsString();
                         }
 
-                        String version = jsonConfig.get("version").getAsString();
+                        JsonElement versionRaw = jsonConfig.get("version");
+                        String version = (versionRaw != null && !versionRaw.isJsonNull()) ? versionRaw.getAsString() : null;
                         JsonElement authorRaw = jsonConfig.get("author");
                         JsonElement authorsRaw = jsonConfig.get("authors");
 
                         String author = null;
                         if (authorRaw != null && !authorRaw.isJsonNull())
                             author = authorRaw.getAsString();
-                        else
-                            author = authorsRaw.getAsJsonArray().get(0).getAsString(); // Returns only the first author
+                        else if (authorsRaw != null && authorsRaw.isJsonArray() && authorsRaw.getAsJsonArray().size() > 0) {
+                            JsonElement firstAuthor = authorsRaw.getAsJsonArray().get(0);
+                            if (firstAuthor != null && !firstAuthor.isJsonNull())
+                                author = firstAuthor.getAsString(); // Returns only the first author
+                        }
 
                         // Also check for ids in the plugin.yml
                         int spigotId = 0;

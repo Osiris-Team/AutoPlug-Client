@@ -32,6 +32,11 @@ public class RestartJob implements Job {
 
             // Before restarting execute commands
             RestarterConfig config = new RestarterConfig();
+            if (!RestartPlayerGuard.awaitOrAllowRestart(
+                    config.restarter_when_players_online.asString(),
+                    config.restarter_delay_check_interval_seconds.asInt())) {
+                return;
+            }
             List<YamlSection> modules = config.restarter_commands.getChildSections();
 
             // Sort the stuff

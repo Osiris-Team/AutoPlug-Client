@@ -22,6 +22,12 @@ public class WebUtils {
         if (userAgent != null && !userAgent.isEmpty()) {
             connection.setRequestProperty("User-Agent", userAgent);
         }
+        if (com.osiris.autoplug.client.tasks.updater.search.GithubSearch.isTrustedGithubHost(url)) {
+            String token = com.osiris.autoplug.client.tasks.updater.search.GithubSearch.resolveGithubToken();
+            if (token != null && !token.isEmpty()) {
+                connection.setRequestProperty("Authorization", "Bearer " + token);
+            }
+        }
         return connection;
     }
 

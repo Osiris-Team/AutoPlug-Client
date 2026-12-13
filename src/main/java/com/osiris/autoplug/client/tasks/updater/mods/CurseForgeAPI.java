@@ -34,6 +34,93 @@ public class CurseForgeAPI {
     private final String baseUrl = "https://api.curseforge.com/v1";
 
     /**
+     * Searches CurseForge v1 API for updates for a Bukkit/Paper/Spigot plugin using its unified {@code bukkit-id} (issue #171).
+     */
+    public SearchResult searchUpdatePlugin(com.osiris.autoplug.client.tasks.updater.plugins.MinecraftPlugin plugin,
+                                           String mcVersion, boolean strictVersionCheck) {
+        Exception exception = null;
+        String latest = null;
+        String type = ".jar";
+        String downloadUrl = null;
+        String fileName = null;
+        SearchResult.Type resultType = SearchResult.Type.UP_TO_DATE;
+        try {
+            if (plugin.getBukkitId() <= 0) {
+                throw new Exception("bukkit-id (CurseForge project ID) must be > 0!");
+            }
+            String cfId = String.valueOf(plugin.getBukkitId());
+            String url = baseUrl + "/mods/" + cfId + "/files";
+            if (strictVersionCheck && !plugin.forceLatest && mcVersion != null && !mcVersion.trim().isEmpty()) {
+                url += "?gameVersion=" + mcVersion.trim();
+            }
+            url = new UtilsURL().clean(url);
+            AL.debug(this.getClass(), "[" + plugin.getName() + "] Fetching CurseForge plugin files from: " + url);
+            JsonArray arr = new CurseForgeJson().getJsonObject(url).get("data").getAsJsonArray();
+            if (arr.size() == 0) {
+                return new SearchResult(plugin, SearchResult.Type.RESOURCE_NOT_FOUND, null, null, ".jar", null, cfId, false);
+            }
+            new QuickSort().sortJsonArray(arr, (thisEl, otherEl) -> {
+                int thisId = thisEl.el.getAsJsonObject().get("id").getAsInt();
+                int otherId = otherEl.el.getAsJsonObject().get("id").getAsInt();
+                return Integer.compare(thisId, otherId);
+            });
+            JsonObject release = null;
+            for (int i = arr.size() - 1; i >= 0; i--) {
+                JsonObject candidate = arr.get(i).getAsJsonObject();
+                if (!candidate.has("downloadUrl") || candidate.get("downloadUrl").isJsonNull()) continue;
+                if (strictVersionCheck && !plugin.forceLatest && mcVersion != null && !mcVersion.trim().isEmpty()
+                        && candidate.has("gameVersions") && candidate.get("gameVersions").isJsonArray()) {
+                    java.util.List<String> gvs = new java.util.ArrayList<>();
+                    for (JsonElement el : candidate.getAsJsonArray("gameVersions")) {
+                        if (el != null && !el.isJsonNull()) gvs.add(el.getAsString());
+                    }
+                    if (!com.osiris.autoplug.client.tasks.updater.search.VersionCompatibility.isCompatible(mcVersion, gvs)) {
+                        continue;
+                    }
+                }
+                release = candidate;
+                break;
+            }
+            if (release == null) {
+                return new SearchResult(plugin, SearchResult.Type.RESOURCE_NOT_FOUND, null, null, ".jar", null, cfId, false);
+            }
+            fileName = release.get("fileName").getAsString();
+            downloadUrl = release.get("downloadUrl").getAsString();
+            if (fileName.contains(".")) type = fileName.substring(fileName.lastIndexOf("."));
+            latest = fileName.replaceAll("[^0-9.]", "");
+            if (latest.isEmpty() && release.has("displayName")) {
+                latest = release.get("displayName").getAsString().replaceAll("[^0-9.]", "");
+            }
+            if (plugin.getInstallationPath() != null && Files.isRegularFile(Paths.get(plugin.getInstallationPath()))) {
+                String expectedSha1 = null;
+                if (release.has("hashes")) {
+                    for (JsonElement value : release.getAsJsonArray("hashes")) {
+                        JsonObject hash = value.getAsJsonObject();
+                        if (hash.get("algo").getAsInt() == 1) expectedSha1 = hash.get("value").getAsString();
+                    }
+                }
+                if (expectedSha1 != null) {
+                    String actualSha1 = com.osiris.autoplug.client.utils.UtilsCrypto.fastSHA1(new File(plugin.getInstallationPath()));
+                    if (!expectedSha1.equalsIgnoreCase(actualSha1)) {
+                        resultType = SearchResult.Type.UPDATE_AVAILABLE;
+                    }
+                } else if (com.osiris.jlib.search.Version.isLatestBigger(plugin.getVersion() == null ? "0" : plugin.getVersion(), latest)) {
+                    resultType = SearchResult.Type.UPDATE_AVAILABLE;
+                }
+            } else {
+                resultType = SearchResult.Type.UPDATE_AVAILABLE;
+            }
+        } catch (Exception e) {
+            exception = e;
+            resultType = SearchResult.Type.API_ERROR;
+        }
+        SearchResult result = new SearchResult(plugin, resultType, latest, downloadUrl, type, null, String.valueOf(plugin.getBukkitId()), false);
+        result.fileName = fileName;
+        result.setException(exception);
+        return result;
+    }
+
+    /**
      * Requires curseforgeId not null.
      */
     public SearchResult searchUpdate(InstalledModLoader modLoader, MinecraftMod mod, String mcVersion, boolean checkNameForModLoader) {

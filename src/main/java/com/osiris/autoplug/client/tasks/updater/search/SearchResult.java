@@ -34,6 +34,7 @@ public class SearchResult {
     public String spigotId;
     public String bukkitId;
     public int jenkinsId;
+    public long githubActionsArtifactId;
     public boolean isPremium;
     public Type type;
     public Exception exception;
