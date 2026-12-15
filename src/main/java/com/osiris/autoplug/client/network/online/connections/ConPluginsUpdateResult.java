@@ -11,13 +11,18 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.codec.ReplayingDecoder;
 
+import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 public class ConPluginsUpdateResult extends DefaultConnection {
     public static boolean DEBUG = false;
 
     private final List<SearchResult> searchResults;
     private final List<MinecraftPlugin> excludedPlugins;
+    private volatile CompletableFuture<Void> transferFuture = new CompletableFuture<>();
 
     public ConPluginsUpdateResult(
             List<SearchResult> searchResults,
@@ -35,9 +40,21 @@ public class ConPluginsUpdateResult extends DefaultConnection {
                 + searchResults.size()
                 + ", excludedPlugins=" + excludedPlugins.size());
 
+        transferFuture = new CompletableFuture<>();
         boolean opened = super.open();
+        if (!opened) {
+            return false;
+        }
 
-        if(DEBUG) AL.info("ConPluginsUpdateResult: super.open() returned " + opened);
+        if(DEBUG) AL.info("ConPluginsUpdateResult: super.open() returned " + opened + ", waiting for transfer completion.");
+        try {
+            transferFuture.get(30, TimeUnit.SECONDS);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof Exception) throw (Exception) e.getCause();
+            throw new Exception(e.getCause());
+        } finally {
+            close();
+        }
         return true;
     }
 
@@ -62,11 +79,15 @@ public class ConPluginsUpdateResult extends DefaultConnection {
 
                 if (msLeft != 0) {
                     if(DEBUG) AL.info("ConPluginsUpdateResult: Server cooldown active; closing connection.");
-                    throw new Exception(
+                    Exception cooldownEx = new Exception(
                             "Web cool-down is still active ("
-                                    + (msLeft / 60000)
-                                    + " minutes remaining)."
+                                    + Math.max(1, (msLeft + 59999) / 60000)
+                                    + " minute(s) remaining)."
                     );
+                    transferFuture.completeExceptionally(cooldownEx);
+                    close();
+                    ctx.pipeline().remove(this);
+                    return;
                 }
 
                 ByteBuf out = ctx.alloc().buffer();
@@ -114,9 +135,11 @@ public class ConPluginsUpdateResult extends DefaultConnection {
                 ctx.writeAndFlush(out).addListener(future -> {
                     if (future.isSuccess()) {
                         if(DEBUG) AL.info("ConPluginsUpdateResult: Response write succeeded. Closing one-shot connection.");
+                        transferFuture.complete(null);
                     } else {
                         if(DEBUG) AL.info("ConPluginsUpdateResult: Response write failed: "
                                 + future.cause());
+                        transferFuture.completeExceptionally(future.cause());
                     }
 
                     close();
@@ -127,10 +150,18 @@ public class ConPluginsUpdateResult extends DefaultConnection {
             }
 
             @Override
+            public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+                if (!transferFuture.isDone()) {
+                    transferFuture.completeExceptionally(new IOException("Connection closed before plugin results transfer completed."));
+                }
+                super.channelInactive(ctx);
+            }
+
+            @Override
             public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
                 if(DEBUG) AL.info("ConPluginsUpdateResult: Decoder error; closing connection. Cause="
                         + cause);
-
+                transferFuture.completeExceptionally(cause);
                 close();
             }
         });

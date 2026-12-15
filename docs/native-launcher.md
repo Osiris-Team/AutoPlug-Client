@@ -12,7 +12,7 @@ The header names the current tab, and common actions have icons with text or acc
 
 1. **Profiles** prepares three defaults for the configured Minecraft version, initially `1.21.1`: `Default (VANILLA)` client, `Default` Vanilla server, and `Default (FABRIC)` client utilities. Creating these entries is offline; game files and the Fabric utility collection download only when selected for launch. An existing usable default preference is preserved; a template or pending migration is replaced as the launch default without changing that profile. Version-specific defaults are reused rather than retargeting an existing profile. Create additional client profiles with type `MODS`, a Minecraft version and a loader. Vanilla also uses `MODS`, with loader `VANILLA` and an empty collection.
 2. Add mod or plugin JARs to the profile's collection directory, available through **Open folder**, or use `.profiles add` below. Provider identities in `collection.json` allow version-aware update checks; `.profiles add --modrinth` records a Modrinth project ID or slug.
-3. In **Settings**, select an offline player name or sign in with Microsoft. Minecraft starts fullscreen by default; the **Fullscreen** preference controls subsequent client launches. Configure runtime overrides only if automatic selection is unsuitable.
+3. In **Settings**, sign in with Microsoft. Minecraft starts fullscreen by default; the **Fullscreen** preference controls subsequent client launches. Configure runtime overrides only if automatic selection is unsuitable.
 4. Use **Launch client**, or select a server in **Server Browser** and choose a compatible client profile. If no client profiles exist, the dashboard prepares defaults before continuing. The browser shows Minecraft version, MOTD, player count and latency through AutoPlug's existing status ping. A server's reported version is not proof that every installed mod will be compatible; review the selected loader and collection.
 
 Server Browser presents compact favorites with a server icon, address, distinct online/offline state, MOTD, player count, reported version and latency. The status ping supplies the server's icon when available: AutoPlug accepts bounded 64 × 64 PNG data and uses its local fallback icon for absent or invalid images. It does not follow arbitrary image URLs. The generic imported name `Minecraft Server` is displayed as the server address. Each entry keeps Join, Ping, Copy address, Edit and Remove nearby. The initial sort is **Last joined**, newest first; search, alternative sorts, reverse order and keyboard navigation remain available. History is recorded after the client process starts for that target, which does not prove that the multiplayer connection succeeded.
@@ -27,25 +27,29 @@ Native client preparation downloads independent libraries, native archives, the 
 
 These previews render the actual Swing components with synthetic fixture data at 1200 × 820 and 950 × 620 pixels in light and dark themes. They show layout and controls; they do not demonstrate live Microsoft authentication, server connectivity, gameplay or router sharing. The [reproducible fixture helper and instructions](testing/README.md) include the sample data. Icons, logs and progress are synthetic; the progress preview uses a fixed estimated position, not a download measurement.
 
-**Profiles:** isolated client and server collections, reusable templates, and migration controls.
+**Profiles:** isolated client and server collections, auto-adapting version profiles, inline pack mixing, screenshots, and per-profile overrides.
 
 ![Profiles dashboard with sample vanilla, Fabric and Paper profiles](images/native-launcher/profiles.png)
 
-**Worlds:** existing singleplayer saves and separate managed server worlds in one place. Only managed server worlds expose sharing and server EULA controls.
+**Discover:** first-class Modrinth hub for browsing and installing Mods, Modpacks, Plugins, Resource Packs, Shaders, and Datapacks straight into any profile ([dark theme](images/native-launcher/discover-dark.png)).
 
-![Worlds dashboard with fixture singleplayer saves and managed worlds](images/native-launcher/worlds.png)
+![Discover hub with mods, modpacks, shaders, resource packs, datapacks and plugins](images/native-launcher/discover.png)
 
-**Settings:** default profile, sharing preference and account controls, with runtime overrides under **Advanced**.
+**Worlds:** existing singleplayer saves and separate online server worlds in one place, with live uptime badges and 1-click snapshots ([dark theme](images/native-launcher/worlds-dark.png), [compact layout](images/native-launcher/worlds-compact.png)). Only online server worlds expose sharing and server EULA controls.
 
-![Settings dashboard with an offline fixture account and empty Microsoft application ID](images/native-launcher/settings.png)
+![Worlds dashboard with fixture singleplayer saves and online worlds](images/native-launcher/worlds.png)
 
-**Server Browser:** responsive cards show fixture connection states and server details; action icons retain labels or accessible tooltips.
+**Settings:** multi-account Microsoft sign-in, RAM slider, JVM flags, default profile, sharing preferences, and recovery tools, with runtime overrides under **Advanced**.
 
-![Server Browser with fixture favorites and action icons](images/native-launcher/server-browser.png)
+![Settings dashboard with fixture Microsoft account, memory and performance controls](images/native-launcher/settings.png)
 
-Additional Server Browser previews show the [dark theme](images/native-launcher/server-browser-dark.png) and [compact 950 × 620 layout](images/native-launcher/server-browser-compact.png). Profiles shows the full first-launch utility summary in its [compact layout](images/native-launcher/profiles-compact.png). Settings previews show the [dark theme](images/native-launcher/settings-dark.png), [compact account view](images/native-launcher/settings-compact.png) and [fullscreen/sharing controls after scrolling](images/native-launcher/settings-fullscreen-compact.png).
+**Server Browser:** minimalist icon-first grid (with 1-click list view toggle) showing live connection states, player counts, and profile matching.
 
-**Managed console:** each selected managed world has its own console, command entry and lifecycle controls, shown with sample logs in [light](images/native-launcher/managed-console.png) and [compact dark](images/native-launcher/managed-console-dark-compact.png) layouts.
+![Server Browser with fixture favorites and icon grid](images/native-launcher/server-browser.png)
+
+Additional Server Browser previews show the [dark theme](images/native-launcher/server-browser-dark.png) and [compact 950 × 620 layout](images/native-launcher/server-browser-compact.png). Profiles previews include the [dark theme](images/native-launcher/profiles-dark.png) and [compact layout](images/native-launcher/profiles-compact.png). Settings previews show the [dark theme](images/native-launcher/settings-dark.png), [compact account view](images/native-launcher/settings-compact.png) and [fullscreen/sharing controls after scrolling](images/native-launcher/settings-fullscreen-compact.png).
+
+**Server Manager & Online Worlds console:** unified ANSI/Minecraft color terminal with live player controls, crash diagnostics, and AutoPlug Tasks & System controls, shown in [light](images/native-launcher/server-manager.png) and [dark](images/native-launcher/server-manager-dark.png) layouts, plus the Online Worlds console in [light](images/native-launcher/managed-console.png), [compact](images/native-launcher/managed-console-compact.png), and [compact dark](images/native-launcher/managed-console-dark-compact.png) layouts.
 
 **Profile chooser:** large profile buttons and the red countdown-cancel control are shown in [light](images/native-launcher/launch-chooser.png), [dark](images/native-launcher/launch-chooser-dark.png) and [compact](images/native-launcher/launch-chooser-compact.png) component previews.
 
@@ -108,7 +112,7 @@ The examples below show the command portion. Replace `PROFILE_ID`, `CLONE_ID`, `
 Use `mods` for both `MODS` and `MODS_SERVER`, and `plugins` for `PLUGINS`. A CLI update prints a fresh plan. Migration requires `--yes`, which explicitly authorizes the reported replacements and disabling of unresolved artifacts. Clone also accepts `--yes` to apply its migration immediately; omit it when you want to review first. The examples use `--profile` to select the isolated collection explicitly.
 
 ```text
-.mc account offline LocalPlayer
+.mc account microsoft [--remember] [--device-code]
 .mc launch CLIENT_PROFILE_ID
 .mc launch CLIENT_PROFILE_ID --server example.org:25565
 .mc launch CLIENT_PROFILE_ID --server example.org --port 25566
@@ -119,20 +123,23 @@ Use `mods` for both `MODS` and `MODS_SERVER`, and `plugins` for `PLUGINS`. A CLI
 
 Server listing imports vanilla favorites and pings each saved server. Direct `.mc launch` selects the supplied profile; the dashboard provides the profile selection and clone/migration workflow.
 
-## Microsoft accounts
+## Authentication & Ownership
 
-Microsoft sign-in requires a **registered public application client ID** configured in Settings. The application must support the device authorization flow for personal Microsoft accounts and be permitted to access the Minecraft services it calls. AutoPlug does not ship a borrowed launcher ID or require a client secret. A missing or unapproved application registration cannot be repaired by entering an account password into AutoPlug.
+AutoPlug requires a verified Microsoft account that owns **Minecraft: Java Edition** before launching the client or hosting shared worlds. There is no offline or local-username launch mode, no alternative authentication service, no `authlib-injector` support, and no client-ID override — AutoPlug uses only its own registered public Microsoft Entra application ID.
 
-Choose **Sign in with Microsoft**, then complete the displayed device-code instructions on Microsoft's verification page. AutoPlug exchanges the resulting authorization through Xbox services, checks Minecraft Java Edition entitlement and retrieves the Minecraft profile. Account policy, entitlement and application-registration failures are reported to the user.
-
-**Remember Microsoft account on this computer** is optional and off by default. When enabled, account and refresh tokens are stored in the launcher's local `accounts.json` with owner-restricted permissions where the filesystem supports them. This is local credential storage, not an encrypted credential vault. Leave it unchecked for an in-memory session.
+1. **Microsoft sign-in:** Choose **Sign in with Microsoft** to open Microsoft's official sign-in page (`login.microsoftonline.com/consumers`) in your browser using OAuth 2.0 authorization code flow with PKCE and a localhost (`127.0.0.1`) loopback redirect, or switch to the one-time device-code flow. AutoPlug never asks for or sees Microsoft passwords, recovery details, or verification codes.
+2. **Ownership verification:** AutoPlug exchanges the Microsoft token through Xbox Live (`user.auth.xboxlive.com` and `xsts.auth.xboxlive.com`) and `api.minecraftservices.com/authentication/login_with_xbox`, then checks `api.minecraftservices.com/entitlements/mcstore`. Sign-in fails if the account does not own Minecraft: Java Edition. Only after entitlement succeeds does AutoPlug read the player's official `/minecraft/profile` (including any legitimately owned Mojang cape/skin).
+3. **Local token storage:** **Remember my Microsoft account** stores tokens only locally in `accounts.json` with owner-restricted file permissions where the filesystem supports them; tokens are never logged or sent to AutoPlug or any third party. Leave it unchecked for an in-memory session only.
 
 ```text
-.mc account microsoft REGISTERED_CLIENT_ID
-.mc account microsoft REGISTERED_CLIENT_ID --remember
+.mc account microsoft
+.mc account microsoft --remember
+.mc account microsoft --device-code
+.mc account status
+.mc account signout
 ```
 
-Use the first command in a running AutoPlug console to keep sign-in within that session. A standalone command exits after sign-in, so a later independent JAR invocation needs either a new sign-in or the explicit `--remember` option. Offline names provide a local test identity; they do not authenticate to Microsoft-backed multiplayer servers.
+Use `.mc account microsoft` in a running AutoPlug console to keep sign-in within that session. A standalone command exits after sign-in, so a later independent JAR invocation needs either a new sign-in or `--remember`.
 
 ## Existing singleplayer saves
 
@@ -182,7 +189,7 @@ The parent owns managed-session lifetime and pinned versions. Child self/Java/se
 
 Sharing requires all of the following:
 
-- A Microsoft-authenticated world session. Offline worlds use local authentication and remain loopback-only; sign in and relaunch before sharing.
+- A Microsoft-authenticated world session (required for all client and world launches).
 - **Use UPnP when I explicitly share a world** enabled in Settings. This option is on by default but does not itself start sharing; a separate explicit **Share** action is required. Turning it off releases existing owned mappings.
 - An explicit **Share** action or `--share` launch flag, plus a compatible gateway with a public IPv4 address.
 

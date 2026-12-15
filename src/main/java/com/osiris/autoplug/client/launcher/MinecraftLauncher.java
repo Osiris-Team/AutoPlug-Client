@@ -352,7 +352,7 @@ public class MinecraftLauncher {
         values.put("assets_index_name", assetId); values.put("auth_uuid", request.account.uuid);
         values.put("auth_access_token", request.account.accessToken); values.put("auth_session", request.account.accessToken);
         values.put("auth_xuid", request.account.xuid); values.put("clientid", request.account.clientId);
-        values.put("user_type", request.account.offline ? "legacy" : "msa"); values.put("user_properties", "{}");
+        values.put("user_type", "msa"); values.put("user_properties", "{}");
         values.put("profile_properties", "{}"); values.put("version_type", string(metadata, "type", "release"));
         values.put("natives_directory", natives.toString()); values.put("launcher_name", "AutoPlug");
         values.put("launcher_version", "10.2.0"); values.put("classpath_separator", File.pathSeparator);

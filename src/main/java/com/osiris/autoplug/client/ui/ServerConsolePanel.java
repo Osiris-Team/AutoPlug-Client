@@ -749,7 +749,10 @@ public class ServerConsolePanel extends JPanel implements AutoCloseable {
     }
 
     private void installGlobalShortcuts() {
-        int mask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMask();
+        int mask = java.awt.event.InputEvent.CTRL_DOWN_MASK;
+        if (!GraphicsEnvironment.isHeadless()) {
+            try { mask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMask(); } catch (HeadlessException ignored) { }
+        }
         InputMap im = getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
         ActionMap am = getActionMap();
         im.put(KeyStroke.getKeyStroke(KeyEvent.VK_F, mask), "focus-search");

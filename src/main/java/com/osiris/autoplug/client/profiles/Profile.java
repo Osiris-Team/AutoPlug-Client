@@ -23,6 +23,10 @@ public class Profile {
     /** Cumulative playtime in seconds and last launch timestamp (epoch millis). */
     public long playtimeSeconds;
     public long lastPlayedAt;
+    /** Optional AutoPlug-Web shareable profile link (sync is strictly opt-in; default SNAPSHOT_ONCE). */
+    public String sourceProfileId;
+    public int syncedRevision;
+    public boolean syncOptIn;
     private transient Path directory;
 
     public String getId() { return id; }

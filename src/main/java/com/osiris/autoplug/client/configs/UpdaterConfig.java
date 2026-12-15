@@ -62,6 +62,7 @@ public class UpdaterConfig extends MyYaml {
     public YamlSection plugins_updater_strict_version_check;
     public YamlSection plugins_updater_web_database;
     public YamlSection plugins_updater_web_database_min_usages;
+    public YamlSection plugins_updater_web_database_url;
 
     public YamlSection mods_updater;
     public YamlSection mods_updater_profile;
@@ -237,11 +238,13 @@ public class UpdaterConfig extends MyYaml {
                 "When enabled, skips plugin updates on Spigot/Bukkit/Hangar/CurseForge that explicitly declare incompatibility with your Minecraft version.",
                 "Plugins with missing/unspecified version metadata are still allowed. Set 'force-latest: true' on individual plugins to override.");
         plugins_updater_web_database = put(name, "plugins-updater", "web-database", "enable").setDefValues("true").setComments(
-                "Uses the AutoPlug-Web database to fill in missing plugin information.",
-                "This option is only available for premium servers.",
-                "Note that a server-key must be provided for this to work.");
+                "Uses the AutoPlug-Web (or custom) plugin database to fill in missing plugin IDs.",
+                "Free/unregistered servers use the rate-limited public read-only tier; a Premium server-key removes rate limits.");
         plugins_updater_web_database_min_usages = put(name, "plugins-updater", "web-database", "min-usages").setDefValues("50").setComments(
                 "The minimum amount of usages in servers a piece of information has to have to be used and deemed reliable.");
+        plugins_updater_web_database_url = put(name, "plugins-updater", "web-database", "url").setComments(
+                "Optional custom HTTP(S) endpoint URL for a self-hosted or third-party plugin details database (defaults to official AutoPlug-Web).",
+                "Your server-key is only sent to the official AutoPlug-Web host and is never sent to third-party URLs.");
 
         put(name, "mods-updater").setCountTopLineBreaks(1);
         mods_updater = put(name, "mods-updater", "enable").setDefValues("true").setComments(

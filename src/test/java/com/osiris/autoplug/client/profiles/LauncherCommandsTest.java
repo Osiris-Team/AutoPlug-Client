@@ -22,14 +22,15 @@ class LauncherCommandsTest {
             LauncherCommands commands = new LauncherCommands(services, output::add);
             commands.execute(commands.tokenize(".profiles create \"My Pack\" 1.21.1 FABRIC --template"));
             id = services.profiles().stream().filter(p -> p.name.equals("My Pack")).findFirst().get().id;
-            commands.execute(commands.tokenize(".mc account offline FixtureUser"));
+            assertThrows(java.io.IOException.class, () -> commands.execute(commands.tokenize(".mc account offline FixtureUser")));
             LauncherActions.SettingsInfo settings = services.settings(); settings.defaultProfile = id; settings.port = 25570; settings.upnp = false; services.saveSettings(settings);
             assertThrows(java.io.IOException.class, () -> services.launchProfile(id, null, 25565));
             assertFalse(Files.exists(temp.resolve("autoplug"))); // No legacy server initialization.
-            assertFalse(Files.exists(temp.resolve("accounts.json"))); // Offline setting creates no credential store.
+            assertFalse(Files.exists(temp.resolve("accounts.json"))); // Unauthenticated state creates no credential store.
         }
         try (LauncherServices services = new LauncherServices(temp, temp.resolve("minecraft"), output::add)) {
-            assertEquals("FixtureUser (offline)", services.settings().account);
+            assertEquals("Not signed in", services.settings().account);
+            assertFalse(services.settings().authenticated);
             assertEquals(25570, services.settings().port); assertFalse(services.settings().upnp);
             assertNotEquals(id, services.settings().defaultProfile, "Templates must not remain the selected launch default");
             assertFalse(services.getProfiles().get(services.settings().defaultProfile).template);
@@ -50,13 +51,12 @@ class LauncherCommandsTest {
             services.checkProfile(client.id); services.updateProfile(client.id);
         }
     }
-    @Test void disablingRememberClearsAccountsEvenAfterSwitchingOffline() throws Exception {
+    @Test void disablingRememberClearsStoredAccounts() throws Exception {
         try (LauncherServices services = new LauncherServices(temp, temp.resolve("minecraft"), ignored -> { })) {
             LauncherActions.SettingsInfo settings = services.settings(); settings.rememberAccount = true; services.saveSettings(settings);
             com.osiris.autoplug.client.launcher.AccountStore store = new com.osiris.autoplug.client.launcher.AccountStore(temp.resolve("accounts.json"));
-            store.save(new com.osiris.autoplug.client.launcher.MinecraftAccount("FixtureOne", "123456781234123412341234567890ab", "test-access", "test-refresh", "test-client", "", false, java.time.Instant.now().plusSeconds(3600)));
-            store.save(new com.osiris.autoplug.client.launcher.MinecraftAccount("FixtureTwo", "abcdefab1234123412341234567890ab", "test-access", "test-refresh", "test-client", "", false, java.time.Instant.now().plusSeconds(3600)));
-            services.useOfflineAccount("Offline");
+            store.save(new com.osiris.autoplug.client.launcher.MinecraftAccount("FixtureOne", "123456781234123412341234567890ab", "test-access", "test-refresh", com.osiris.autoplug.client.launcher.MicrosoftAccountService.CLIENT_ID, "", java.time.Instant.now().plusSeconds(3600)));
+            store.save(new com.osiris.autoplug.client.launcher.MinecraftAccount("FixtureTwo", "abcdefab1234123412341234567890ab", "test-access", "test-refresh", com.osiris.autoplug.client.launcher.MicrosoftAccountService.CLIENT_ID, "", java.time.Instant.now().plusSeconds(3600)));
             settings = services.settings(); settings.rememberAccount = false; services.saveSettings(settings);
             assertTrue(store.list().isEmpty());
         }

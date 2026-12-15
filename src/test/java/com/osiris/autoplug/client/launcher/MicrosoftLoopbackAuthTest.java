@@ -20,12 +20,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class MicrosoftLoopbackAuthTest {
     private static final String TEST_CLIENT_ID = "12345678-1234-1234-1234-123456789abc";
 
-    @Test void defaultAutoPlugClientIdIsBundledAndOverridable() {
-        assertEquals("d6fd3b07-a3b4-401f-afe8-b77ae1ac98e3", MicrosoftAccountService.DEFAULT_CLIENT_ID);
-        assertEquals("custom-id-1234", MicrosoftAccountService.resolveClientId("  custom-id-1234  "));
-        String resolved = MicrosoftAccountService.resolveClientId("");
-        assertNotNull(resolved);
-        assertFalse(resolved.isEmpty());
+    @Test void autoPlugClientIdIsFixedAndCannotBeOverridden() {
+        assertEquals("d6fd3b07-a3b4-401f-afe8-b77ae1ac98e3", MicrosoftAccountService.CLIENT_ID);
     }
 
     @Test void pkceS256MatchesRfc7636Vector() {
@@ -110,7 +106,6 @@ class MicrosoftLoopbackAuthTest {
                 MinecraftAccount account = future.get();
                 assertEquals("LoopbackSteve", account.username);
                 assertEquals("0123456789abcdef0123456789abcdef", account.uuid);
-                assertFalse(account.offline);
                 String body = capturedTokenBody.get();
                 assertNotNull(body);
                 assertTrue(body.contains("grant_type=authorization_code"));

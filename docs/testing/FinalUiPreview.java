@@ -31,6 +31,7 @@ public final class FinalUiPreview {
         AtomicReference<LaunchChoicePanel> chooser = new AtomicReference<>();
         SwingUtilities.invokeAndWait(() -> {
             if ("dark".equalsIgnoreCase(args[3])) FlatDarkLaf.setup(); else FlatLightLaf.setup();
+            DashboardTheme.installDefaults();
             dashboard.set(new DashboardPanel(actions, new ServerBrowserService(data.resolve("servers.json"), data.resolve("servers.dat")), false));
         });
         DashboardPanel panel = dashboard.get();
@@ -45,11 +46,18 @@ public final class FinalUiPreview {
                 states.put(generic.address, new ServerStatus(false, "", "", 0, 0, 0, 0, "Could not reach the server. Try again when it is online."));
                 panel.displayServers(Arrays.asList(pending, generic, newest), states);
             });
-            for (String view : new String[]{"Server Browser", "Worlds", "Profiles", "Settings"}) {
+            for (String view : new String[]{"Server Browser", "Worlds", "Discover", "Profiles", "Server Manager", "Settings"}) {
                 SwingUtilities.invokeAndWait(() -> button(panel, view).doClick(0));
                 if ("Profiles".equals(view)) {
                     SwingUtilities.invokeAndWait(() -> table(panel).setRowSelectionInterval(1, 1));
                     await(() -> ((JProgressBar)find(panel, "activity-progress")).getValue() == 100);
+                }
+                if ("Server Manager".equals(view)) {
+                    SwingUtilities.invokeAndWait(() -> {
+                        AbstractButton consoleBtn = button(panel, "Console");
+                        if (consoleBtn != null) consoleBtn.doClick(0);
+                    });
+                    Thread.sleep(200);
                 }
                 render(panel, output.resolve(view.toLowerCase(Locale.ROOT).replace(' ', '-') + ".png"), width, height);
                 if ("Settings".equals(view) && width < 1000) {
@@ -62,11 +70,19 @@ public final class FinalUiPreview {
                 }
             }
             SwingUtilities.invokeAndWait(() -> {
-                button(panel, "Server Browser").doClick(0);
-                ((JTabbedPane)find(panel, "server-browser-tabs")).setSelectedIndex(1);
-                ((ManagedWorldPanel)find(panel, "managed-world-console")).select("cove");
+                button(panel, "Server Manager").doClick(0);
+                AbstractButton onlineWorldsBtn = button(panel, "Online Worlds");
+                if (onlineWorldsBtn != null) onlineWorldsBtn.doClick(0);
+                ManagedWorldPanel mwp = (ManagedWorldPanel) find(panel, "managed-world-console");
+                if (mwp != null) mwp.select("cove");
             });
-            await(() -> ((JTextArea)find(panel, "managed-world-output")).getText().contains("Preview fixture"));
+            await(() -> {
+                Container mwp = find(panel, "managed-world-console");
+                if (mwp == null) return false;
+                Container term = find(mwp, "console-terminal");
+                return term instanceof JTextPane && ((JTextPane) term).getText().contains("Preview fixture");
+            });
+            Thread.sleep(200);
             render(panel, output.resolve("managed-console.png"), width, height);
             SwingUtilities.invokeAndWait(() -> chooser.set(new LaunchChoicePanel(actions.clients(), actions.profiles().get(1), true,
                     ignored -> { throw new AssertionError("Fixture must never launch a profile"); }, () -> 0L)));
@@ -105,16 +121,31 @@ public final class FinalUiPreview {
                 new WorldInfo("fresh", "Fresh start", "server", "vanilla", "sample-worlds/fresh-start", "", false, false, "1.21.1",
                         false, -1, 0, true, Collections.emptyList(), false, false, false),
                 new WorldInfo("cove", "Quiet Cove", "friends", "fabric", "sample-worlds/quiet-cove", "", true, false, "1.21.1",
-                        true, 1791140400000L, 597688320, true, Arrays.asList("vanilla", "file/terrain"), true, false, false),
+                        true, 1791140400000L, 597688320, true, Arrays.asList("vanilla", "file/terrain"), true, false, false,
+                        System.currentTimeMillis() - 14 * 60_000L, 8420L),
                 new WorldInfo("local:cottage", "Lakeside cottage", "", "", "sample-minecraft/saves/Lakeside cottage", "", false, true, "1.21.1",
-                        false, 1791072000000L, 184549376, true, Collections.singletonList("vanilla"), false, false, true)); }
-        public SettingsInfo settings() { SettingsInfo settings = new SettingsInfo(); settings.account = "Offline · Alex";
-            settings.defaultProfile = "fabric"; settings.fullscreen = true; settings.upnp = true; return settings; }
+                        false, 1791072000000L, 184549376, true, Collections.singletonList("vanilla"), false, false, true,
+                        0L, 4520L)); }
+        public SettingsInfo settings() {
+            SettingsInfo settings = new SettingsInfo();
+            settings.account = "Alex (Microsoft)";
+            settings.authenticated = true;
+            settings.activeAccountUuid = "11111111111111111111111111111111";
+            settings.defaultProfile = "fabric";
+            settings.fullscreen = true;
+            settings.upnp = true;
+            return settings;
+        }
+        public List<AccountInfo> accounts() {
+            return Arrays.asList(
+                    new AccountInfo("Alex", "11111111111111111111111111111111", true),
+                    new AccountInfo("Steve", "22222222222222222222222222222222", false));
+        }
         public String serverLog(String id) { return "[Preview fixture — no live server]\n"
-                + "[AutoPlug] Isolated instance: Quiet Cove\n[AutoPlug] Configuration: sample-worlds/quiet-cove/autoplug\n"
-                + "[AutoPlug] Started server process for Minecraft 1.21.1\n[Server] Preparing spawn area\n"
-                + "[Server] Done (3.842s)! For help, type \"help\"\n[Server] Local bind: 127.0.0.1:25565\n"
-                + "[AutoPlug] Ready. Sharing is disabled until explicitly requested.\n"; }
+                + "[AutoPlug] [INFO] Isolated online world: Quiet Cove\n[AutoPlug] [INFO] Configuration: sample-worlds/quiet-cove/autoplug\n"
+                + "[AutoPlug] [INFO] Started server process for Minecraft 1.21.1\n[Server thread/INFO] Preparing spawn area: 100%\n"
+                + "[Server thread/INFO] Done (3.842s)! For help, type \"help\"\n[Server thread/INFO] Alex joined the game\n"
+                + "[AutoPlug] [INFO] Ready on localhost:25565. Sharing is disabled until explicitly requested.\n"; }
         public void addArtifact(String profile, String jar, String project) throws Exception { started.countDown(); release.await(); }
     }
 

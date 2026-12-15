@@ -34,8 +34,6 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
     // FlatLaf caches shared borders when the first controls are created.
     { DashboardTheme.installDefaults(); }
 
-    private static final String DEV_OFFLINE_PASSWORD_SHA256 =
-            "08ea956bd3948adaae8626f3f18a2ca972e09fdbcb4900e6f5cdc7481078095e";
     private static final String EMPTY_PROFILE_LABEL = "No profiles yet";
     static final String ADAPTED_MARKER = " [mc:";
 
@@ -156,7 +154,7 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
 
     // Settings & Legacy Server Manager state
     private final JTextField java8 = new JTextField(), java17 = new JTextField(), java21 = new JTextField();
-    private final JTextField extraJava = new JTextField(), clientId = new JTextField(), offlineName = new JTextField();
+    private final JTextField extraJava = new JTextField();
     private final JComboBox<ProfileInfo> defaultProfile = new JComboBox<>();
     private final JSpinner port = new JSpinner(new SpinnerNumberModel(25565, 1, 65535, 1));
     private final JCheckBox upnp = new JCheckBox("Use UPnP when I choose Share");
@@ -172,9 +170,6 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
     private final JCheckBox autoCheckUpdates = new JCheckBox("Check for profile & pack updates on startup", true);
     private final JCheckBox showConsoleOnCrash = new JCheckBox("Open console automatically if an online world server crashes", true);
     private final JLabel account = new JLabel("Loading account…");
-    private boolean developerModeUnlocked;
-    private JPanel developerOfflinePanel;
-    private JButton developerUnlockBtn;
     private ServerConsolePanel console;
     private DiscoverPanel discoverPanel;
     private SettingsInfo loadedSettings;
@@ -1794,7 +1789,7 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         JButton[] importRef = new JButton[1];
         importRef[0] = compactActionButton("Import…", "import", () -> showProfileImportMenu(importRef[0]));
         importRef[0].setName("profiles-import");
-        importRef[0].setToolTipText("Import a profile from Official .minecraft, Prism, MultiMC, Modrinth App, CurseForge .zip, or .mrpack");
+        importRef[0].setToolTipText("Import a profile from an AutoPlug Share ID, Official .minecraft, Prism, MultiMC, Modrinth App, CurseForge .zip, or .mrpack");
         leftTools.add(importRef[0]);
         leftTools.add(compactActionButton("Clone / migrate", "clone", () -> cloneProfile(selectedProfile(), null)));
         leftTools.add(compactActionButton("Check", "check", () -> checkOrUpdate(false)));
@@ -1907,6 +1902,13 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             ProfileInfo profile = selectedProfile(); if (profile == null) return;
             run("Saving template", () -> { actions.setTemplate(profile.id, !profile.template); return null; }, ignored -> refreshProfiles());
         }));
+        mainActions.add(microIconButton("Copy shareable JSON", "copy", () -> {
+            ProfileInfo profile = selectedProfile(); if (profile == null) return;
+            run("Exporting shareable profile JSON", () -> actions.exportSharedProfileJson(profile.id), json -> {
+                Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(json), null);
+                status.setText("Copied safe shareable JSON for '" + profile.name + "' to clipboard.");
+            });
+        }));
         mainActions.add(microIconButton("Open folder", "folder", () -> {
             ProfileInfo profile = selectedProfile(); if (profile != null) openFolder(profile.directory);
         }));
@@ -1917,6 +1919,7 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         linksRow.add(compactLinkButton("Modrinth", () -> openLink("https://modrinth.com/mods")));
         linksRow.add(compactLinkButton("CurseForge", () -> openLink("https://www.curseforge.com/minecraft")));
         linksRow.add(compactLinkButton("AutoPlug mods", () -> openLink("https://autoplug.one/installer/mods")));
+        linksRow.add(compactLinkButton("Profiles", () -> openLink("https://autoplug.one/profiles")));
 
         inspectorActions.add(mainActions, BorderLayout.NORTH);
         inspectorActions.add(linksRow, BorderLayout.SOUTH);
@@ -2131,11 +2134,148 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
 
     private void showProfileImportMenu(Component anchor) {
         JPopupMenu menu = new JPopupMenu();
+        menu.add(menuItem("From AutoPlug Share ID / URL…", "import", this::importFromAutoPlugShareId));
+        menu.addSeparator();
         menu.add(menuItem("From another launcher (Official, Prism, MultiMC, Modrinth)…", "import", this::importFromOtherLauncher));
         menu.add(menuItem("From CurseForge modpack (.zip)…", "import", this::importCurseForgeModpack));
         menu.add(menuItem("From Modrinth modpack (.mrpack)…", "import", this::importMrpackAsProfile));
         if (anchor != null && anchor.isShowing()) menu.show(anchor, 0, anchor.getHeight());
         else importFromOtherLauncher();
+    }
+
+    private void importFromAutoPlugShareId() {
+        JTextField idField = new JTextField();
+        idField.putClientProperty("JTextField.placeholderText", "AP-PRF-XXXXXX or https://autoplug.one/profiles/AP-PRF-XXXXXX");
+        JTextArea hint = textArea(2);
+        hint.setText("Paste an AutoPlug Share ID or URL. AutoPlug will fetch the manifest and show you every mod/plugin ID for confirmation before downloading anything.");
+        DashboardTheme.tint(hint, false);
+        JPanel askPanel = DashboardTheme.transparent(new BorderLayout(0, 8));
+        askPanel.add(hint, BorderLayout.NORTH);
+        askPanel.add(fields("Share ID or URL", idField), BorderLayout.CENTER);
+        if (!form("Import AutoPlug Shared Profile", askPanel) || !required(idField)) return;
+        final String shareId = idField.getText().trim();
+
+        run("Fetching shared profile manifest", () -> actions.fetchSharedProfilePreview(shareId), manifest -> {
+            StringBuilder preview = new StringBuilder();
+            preview.append("Name: ").append(manifest.name).append(" (").append(manifest.id)
+                    .append(" · rev ").append(manifest.revision).append(")\n");
+            preview.append("Type: ").append(manifest.type)
+                    .append("  |  MC ").append(manifest.gameVersion)
+                    .append("  |  Loader: ").append(manifest.loader);
+            if (manifest.loaderVersion != null && !manifest.loaderVersion.isEmpty()) {
+                preview.append(" ").append(manifest.loaderVersion);
+            }
+            preview.append("\n");
+            if (manifest.maxMemoryMb > 0) {
+                preview.append("Recommended RAM: ").append(manifest.maxMemoryMb).append(" MB\n");
+            }
+            if (manifest.serverAddress != null && !manifest.serverAddress.isEmpty()) {
+                preview.append("Server Address: ").append(manifest.serverAddress).append("\n");
+            }
+            if (manifest.description != null && !manifest.description.isEmpty()) {
+                preview.append("\n").append(manifest.description).append("\n");
+            }
+            preview.append("\nEntries (").append(manifest.entries.size()).append("):\n");
+            if (manifest.entries.isEmpty()) {
+                preview.append("  (none)\n");
+            } else {
+                for (com.osiris.autoplug.client.profiles.SharedProfileClientService.RemoteEntry e : manifest.entries) {
+                    preview.append("  • [").append(e.kind).append("] ").append(e.name)
+                            .append(" (").append(e.source).append(":").append(e.externalId).append(")")
+                            .append(e.optional ? " [optional]" : "").append("\n");
+                }
+            }
+            if (!manifest.pluginPackIds.isEmpty()) {
+                preview.append("\nLinked Plugin Packs: ").append(String.join(", ", manifest.pluginPackIds)).append("\n");
+            }
+
+            JTextArea previewArea = textArea(12);
+            previewArea.setText(preview.toString());
+            previewArea.setCaretPosition(0);
+            JScrollPane scroll = new JScrollPane(previewArea);
+            scroll.setPreferredSize(new Dimension(480, 220));
+
+            JCheckBox optInSync = new JCheckBox("Enable revision update checks (opt-in; never modifies files automatically)", false);
+            optInSync.setOpaque(false);
+
+            JPanel confirmPanel = DashboardTheme.transparent(new BorderLayout(0, 8));
+            confirmPanel.add(scroll, BorderLayout.CENTER);
+            confirmPanel.add(optInSync, BorderLayout.SOUTH);
+
+            if (!form("Confirm Shared Profile Import", confirmPanel)) return;
+            final boolean syncFlag = optInSync.isSelected();
+            run("Importing shared profile '" + manifest.name + "'",
+                    () -> actions.importSharedProfile(shareId, syncFlag),
+                    created -> {
+                        status.setText("Imported shared profile '" + created.name + "' (" + manifest.id + ").");
+                        refreshProfiles();
+                    });
+        });
+    }
+
+    private void openPluginPackBrowserDialog() {
+        JTextField queryField = new JTextField();
+        queryField.putClientProperty("JTextField.placeholderText", "Search term (e.g. survival) or Pack ID (e.g. ab12cd34)");
+        JTextArea hint = textArea(2);
+        hint.setText("Search curated AutoPlug Plugin Packs from autoplug.one or enter a Pack ID directly to preview and install its plugins.");
+        DashboardTheme.tint(hint, false);
+        JPanel askPanel = DashboardTheme.transparent(new BorderLayout(0, 8));
+        askPanel.add(hint, BorderLayout.NORTH);
+        askPanel.add(fields("Search or Pack ID", queryField), BorderLayout.CENTER);
+        if (!form("Browse / Install AutoPlug Plugin Packs", askPanel)) return;
+        final String q = queryField.getText() == null ? "" : queryField.getText().trim();
+
+        run("Searching AutoPlug Plugin Packs",
+                () -> com.osiris.autoplug.client.console.PluginPackInstaller.searchPacks(q, com.osiris.autoplug.client.utils.GD.OFFICIAL_WEBSITE),
+                packs -> {
+                    if (packs.isEmpty() && !q.isEmpty()) {
+                        // Treat as direct pack ID or URL fallback
+                        run("Installing plugin pack '" + q + "'", () -> {
+                            com.osiris.autoplug.client.console.PluginPackInstaller.InstallSummary sum =
+                                    com.osiris.autoplug.client.console.PluginPackInstaller.installPack(q,
+                                            cmd -> com.osiris.autoplug.client.console.Commands.execute(cmd));
+                            return sum;
+                        }, sum -> status.setText("Plugin Pack '" + sum.manifest.name + "': " + sum.succeeded + " installed, " + sum.failed + " failed."));
+                        return;
+                    }
+                    if (packs.isEmpty()) {
+                        status.setText("No public plugin packs matched '" + q + "'.");
+                        return;
+                    }
+                    JComboBox<Object> packCombo = new JComboBox<>();
+                    for (com.osiris.autoplug.client.console.PluginPackInstaller.PackManifest pm : packs) {
+                        packCombo.addItem(pm.name + " (" + pm.id + ") — " + pm.plugins.size() + " plugins");
+                    }
+                    JTextArea detailsArea = textArea(10);
+                    Runnable updatePreview = () -> {
+                        int idx = Math.max(0, packCombo.getSelectedIndex());
+                        com.osiris.autoplug.client.console.PluginPackInstaller.PackManifest sel = packs.get(idx);
+                        StringBuilder sb = new StringBuilder();
+                        sb.append(sel.name).append(" (ID: ").append(sel.id).append(")\n");
+                        if (sel.description != null && !sel.description.isEmpty()) sb.append(sel.description).append("\n");
+                        sb.append("\nPlugins (").append(sel.plugins.size()).append("):\n");
+                        for (com.osiris.autoplug.client.console.PluginPackInstaller.PackEntry e : sel.plugins) {
+                            sb.append("  • ").append(e.name).append("\n");
+                        }
+                        detailsArea.setText(sb.toString());
+                        detailsArea.setCaretPosition(0);
+                    };
+                    packCombo.addActionListener(e -> updatePreview.run());
+                    updatePreview.run();
+
+                    JScrollPane sp = new JScrollPane(detailsArea);
+                    sp.setPreferredSize(new Dimension(460, 200));
+                    JPanel pickPanel = DashboardTheme.transparent(new BorderLayout(0, 8));
+                    pickPanel.add(fields("Select Plugin Pack", packCombo), BorderLayout.NORTH);
+                    pickPanel.add(sp, BorderLayout.CENTER);
+                    if (!form("Confirm Plugin Pack Install", pickPanel)) return;
+
+                    com.osiris.autoplug.client.console.PluginPackInstaller.PackManifest chosen = packs.get(Math.max(0, packCombo.getSelectedIndex()));
+                    run("Installing Plugin Pack '" + chosen.name + "'",
+                            () -> com.osiris.autoplug.client.console.PluginPackInstaller.installManifest(chosen,
+                                    cmd -> com.osiris.autoplug.client.console.Commands.execute(cmd)),
+                            sum -> status.setText("Plugin Pack '" + sum.manifest.name + "': " + sum.succeeded + " installed, " + sum.failed + " failed."));
+                });
     }
 
     private void importFromOtherLauncher() {
@@ -2789,6 +2929,12 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             if (i == 0) btn.setSelected(true);
         }
         topBar.add(tabRow, BorderLayout.CENTER);
+        JButton btnPluginPacks = compactActionButton("Plugin Packs…", "import", this::openPluginPackBrowserDialog);
+        btnPluginPacks.setName("manager-plugin-packs");
+        btnPluginPacks.setToolTipText("Browse and install curated AutoPlug Plugin Packs from autoplug.one");
+        JPanel managerRight = DashboardTheme.transparent(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        managerRight.add(btnPluginPacks);
+        topBar.add(managerRight, BorderLayout.EAST);
         page.add(topBar, BorderLayout.NORTH);
 
         managerSubPages.setOpaque(false);
@@ -2869,8 +3015,7 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
 
         JPanel identity = settingsGroup("Minecraft account");
         identity.setName("settings-account");
-        clientId.putClientProperty("JTextField.placeholderText", "AutoPlug default (" + com.osiris.autoplug.client.launcher.MicrosoftAccountService.DEFAULT_CLIENT_ID.substring(0, 8) + "…)");
-        identity.add(stackedFields("Current account", account, "Microsoft app client ID (optional override)", clientId));
+        identity.add(stackedFields("Current account", account));
         identity.add(rememberAccount);
         identity.add(Box.createVerticalStrut(4));
         JButton signOutBtn = compactActionButton("Sign out", "close", this::signOutMicrosoft);
@@ -3001,27 +3146,6 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         runtime.setVisible(false);
         advanced.add(runtime);
 
-        // Developer-only offline mode: hidden inside Advanced behind SHA-256 password verification
-        developerUnlockBtn = compactActionButton("Developer options…", "settings", () -> promptDeveloperUnlock(page));
-        developerUnlockBtn.setName("developer-unlock");
-        developerUnlockBtn.setVisible(false);
-        developerUnlockBtn.setAlignmentX(Component.LEFT_ALIGNMENT);
-        advanced.add(developerUnlockBtn);
-
-        developerOfflinePanel = DashboardTheme.transparent(DashboardTheme.verticalStack());
-        developerOfflinePanel.setName("developer-offline-panel");
-        developerOfflinePanel.setBorder(new EmptyBorder(8, 0, 0, 0));
-        developerOfflinePanel.add(stackedFields("Developer offline player name", offlineName));
-        developerOfflinePanel.add(Box.createVerticalStrut(4));
-        developerOfflinePanel.add(toolbar(compactActionButton("Use offline name", "offline", () -> {
-            if (!developerModeUnlocked) return;
-            String name = offlineName.getText().trim();
-            if (!name.matches("[A-Za-z0-9_]{1,16}")) { information("Offline player name", "Use 1–16 letters, numbers or underscores."); return; }
-            run("Switching to offline account", () -> { actions.useOfflineAccount(name); return null; }, ignored -> refreshSettings());
-        })));
-        developerOfflinePanel.setVisible(false);
-        advanced.add(developerOfflinePanel);
-
         alignGroup(identity);
         alignGroup(performance);
         alignGroup(defaults);
@@ -3031,8 +3155,6 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         disclosure.addActionListener(e -> {
             boolean open = disclosure.isSelected();
             runtime.setVisible(open);
-            developerUnlockBtn.setVisible(open && !developerModeUnlocked);
-            developerOfflinePanel.setVisible(open && developerModeUnlocked);
             disclosure.setText(open ? "Advanced −" : "Advanced");
             page.revalidate();
         });
@@ -3073,53 +3195,6 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             }
             return cfg;
         }, cfg -> { if (MainWindow.GET != null) MainWindow.GET.initTheme(cfg); });
-    }
-
-    private void promptDeveloperUnlock(JPanel page) {
-        JPasswordField pw = new JPasswordField(20);
-        JPanel form = fields("Developer password", pw);
-        if (!form("Developer access", form)) {
-            Arrays.fill(pw.getPassword(), '\0');
-            return;
-        }
-        char[] entered = pw.getPassword();
-        if (verifyDeveloperPassword(entered)) {
-            unlockDeveloperOfflineMode(page);
-        } else {
-            information("Access denied", "Invalid developer password.");
-        }
-    }
-
-    void unlockDeveloperOfflineMode(JPanel page) {
-        developerModeUnlocked = true;
-        if (developerUnlockBtn != null) developerUnlockBtn.setVisible(false);
-        if (developerOfflinePanel != null) developerOfflinePanel.setVisible(true);
-        updateAccountChip();
-        if (page != null) page.revalidate();
-        revalidate();
-        repaint();
-    }
-
-    /** Constant-time SHA-256 verification for developer-only offline mode access. Clears input buffer. */
-    static boolean verifyDeveloperPassword(char[] input) {
-        if (input == null) return false;
-        byte[] bytes = null;
-        try {
-            java.nio.ByteBuffer bb = java.nio.charset.StandardCharsets.UTF_8.encode(java.nio.CharBuffer.wrap(input));
-            bytes = new byte[bb.remaining()];
-            bb.get(bytes);
-            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
-            StringBuilder hex = new StringBuilder(digest.length * 2);
-            for (byte b : digest) hex.append(String.format(Locale.ROOT, "%02x", b & 0xff));
-            return java.security.MessageDigest.isEqual(
-                    hex.toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII),
-                    DEV_OFFLINE_PASSWORD_SHA256.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-        } catch (java.security.NoSuchAlgorithmException e) {
-            return false;
-        } finally {
-            Arrays.fill(input, '\0');
-            if (bytes != null) Arrays.fill(bytes, (byte) 0);
-        }
     }
 
     private static JPanel settingsGroup(String title) {
@@ -3211,7 +3286,6 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         StringJoiner extra = new StringJoiner("; ");
         settings.javaPaths.forEach((major, path) -> { if (major != 8 && major != 17 && major != 21) extra.add(major + "=" + path); });
         extraJava.setText(extra.toString());
-        clientId.setText(settings.microsoftClientId);
         account.setText(settings.account);
         port.setValue(Math.max(1, Math.min(65535, settings.port)));
         upnp.setSelected(settings.upnp);
@@ -3414,8 +3488,8 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
     // MOJANG-COMPLIANT MICROSOFT AUTHENTICATION GATE
     // =========================================================================
 
+    /** UI hint only; LauncherServices independently refuses every launch without a verified Microsoft account. */
     boolean isAccountAuthorized() {
-        if (developerModeUnlocked) return true;
         if (loadedSettings == null) return false;
         return loadedSettings.authenticated || isMicrosoftAccountLabel(loadedSettings.account);
     }
@@ -3450,14 +3524,6 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             accountChip.setForeground(DashboardTheme.onlineColor());
             accountChip.setToolTipText("Signed in with Microsoft (" + name + ") — click to switch accounts or manage");
             account.setIcon(avatar);
-        } else if (developerModeUnlocked) {
-            String display = loadedSettings != null && loadedSettings.account != null ? loadedSettings.account : "Developer";
-            Icon avatar = PlayerAvatarCache.iconFor(display, "", true, 18, dataDir, false, null);
-            accountChip.setIcon(avatar);
-            accountChip.setText(display);
-            accountChip.setForeground(DashboardTheme.warnColor());
-            accountChip.setToolTipText("Developer offline mode active");
-            account.setIcon(avatar);
         } else {
             accountChip.setIcon(DashboardTheme.icon("profile", 12));
             accountChip.setText("Sign in");
@@ -3475,8 +3541,8 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
             sectionHeader.setEnabled(false);
             menu.add(sectionHeader);
             for (LauncherActions.AccountInfo acc : savedAccounts) {
-                Icon head = PlayerAvatarCache.iconFor(acc.username, acc.uuid, acc.offline, 18, dataDir, true, this::updateAccountChip);
-                String text = (acc.active ? "✓ " : "") + acc.username + (acc.offline ? " (offline)" : "");
+                Icon head = PlayerAvatarCache.iconFor(acc.username, acc.uuid, false, 18, dataDir, true, this::updateAccountChip);
+                String text = (acc.active ? "✓ " : "") + acc.username;
                 JMenuItem item = new JMenuItem(text, head);
                 item.putClientProperty("html.disable", Boolean.TRUE);
                 if (acc.active) {
@@ -3490,11 +3556,10 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
                 }
                 menu.add(item);
             }
-            if (savedAccounts.stream().anyMatch(a -> !a.offline)) {
+            {
                 JMenu removeMenu = new JMenu("Remove saved account");
                 removeMenu.setIcon(DashboardTheme.icon("delete", 12));
                 for (LauncherActions.AccountInfo acc : savedAccounts) {
-                    if (acc.offline) continue;
                     JMenuItem rem = new JMenuItem(acc.username);
                     rem.putClientProperty("html.disable", Boolean.TRUE);
                     rem.addActionListener(e -> run("Removing account " + acc.username, () -> {
@@ -3526,7 +3591,6 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
 
     private void signOutMicrosoft() {
         run("Signing out", () -> { actions.signOut(); return null; }, ignored -> {
-            developerModeUnlocked = false;
             savedAccounts = Collections.emptyList();
             refreshSettings();
             status.setText("Signed out of Microsoft account.");
@@ -3558,12 +3622,10 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         MicrosoftSignInDialog dialog = new MicrosoftSignInDialog(
                 SwingUtilities.getWindowAncestor(this),
                 actionDescription,
-                clientId.getText().trim(),
                 rememberAccount.isSelected(),
-                (cid, remember, useDeviceCode, onInstruction) -> {
+                (remember, useDeviceCode, onInstruction) -> {
                     SettingsInfo toSave = new SettingsInfo();
                     SwingUtilities.invokeAndWait(() -> {
-                        clientId.setText(cid);
                         rememberAccount.setSelected(remember);
                         SettingsInfo form = settingsFromForm();
                         toSave.java8 = form.java8; toSave.java17 = form.java17; toSave.java21 = form.java21;
@@ -3575,7 +3637,7 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
                         toSave.onLaunchBehavior = form.onLaunchBehavior;
                         toSave.autoCheckUpdates = form.autoCheckUpdates;
                         toSave.showConsoleOnCrash = form.showConsoleOnCrash;
-                        toSave.microsoftClientId = cid; toSave.account = form.account;
+                        toSave.account = form.account;
                     });
                     actions.saveSettings(toSave);
                     actions.signInMicrosoft(onInstruction, useDeviceCode);
@@ -3586,7 +3648,6 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         signInDialog = null;
         if (!dialog.isSucceeded()) return;
 
-        clientId.setText(dialog.chosenClientId());
         rememberAccount.setSelected(dialog.isRememberSelected());
         run("Refreshing Microsoft account", () -> {
             SettingsInfo s = actions.settings();
@@ -3635,7 +3696,6 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
         settings.onLaunchBehavior = String.valueOf(onLaunchBehavior.getSelectedItem());
         settings.autoCheckUpdates = autoCheckUpdates.isSelected();
         settings.showConsoleOnCrash = showConsoleOnCrash.isSelected();
-        settings.microsoftClientId = clientId.getText().trim();
         settings.account = account.getText();
         return settings;
     }
@@ -3848,7 +3908,10 @@ public final class DashboardPanel extends JPanel implements AutoCloseable {
     }
 
     private void installKeyboardShortcuts() {
-        int menuMask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMask();
+        int menuMask = java.awt.event.InputEvent.CTRL_DOWN_MASK;
+        if (!GraphicsEnvironment.isHeadless()) {
+            try { menuMask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMask(); } catch (HeadlessException ignored) { }
+        }
         InputMap im = getInputMap(JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT);
         ActionMap am = getActionMap();
 

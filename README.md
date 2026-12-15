@@ -3,6 +3,8 @@
 </div>
 
  AutoPlug-Client is a standalone, executable Java program that has multiple execution modes: Server-Wrapper, CLI-Tool, Background-Service. Its main purpose is to automate updating of any sofware related to servers and simplify server maintenance in general. While all server types are compatible (including Steam game servers), the majority of its features cater specifically to Minecraft, which is renowned as the world's top-selling game and boasts an exceptionally extensive modding community.
+
+> **Note:** AutoPlug-Client is an independent, open-source third-party application. It is not affiliated with, endorsed by, or approved by Mojang Studios or Microsoft. All Minecraft client launches require a legitimate Microsoft account with verified Minecraft: Java Edition ownership.
  
 ## Links
 

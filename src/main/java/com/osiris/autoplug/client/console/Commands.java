@@ -131,6 +131,7 @@ public final class Commands {
                     AL.info(".install plugin spigot|bukkit|modrinth|hangar|curseforge <id> | Installs a new plugin via id (.ip)");
                     AL.info(".install plugin github <author>/<name> (optional <asset-name>) | Installs a new plugin via github (.ip)");
                     AL.info(".install plugin url <url> | Installs a plugin from a direct .jar URL or platform page (.ip url)");
+                    AL.info(".install plugin pack <pack-id> | Installs all plugins from an AutoPlug-Web Plugin Pack (.ip pack <id>)");
                     AL.info(".install mod <name> | Installs a new mod by its name (.im)");
                     AL.info(".install mod modrinth|curseforge <id> | Installs a new mod via id (.im)");
                     AL.info(".install mod github <author>/<name> (optional <asset-name>) | Installs a new mod via github (.im)");
@@ -528,6 +529,17 @@ public final class Commands {
 
     private static boolean installPlugin(String command, java.util.Set<String> visitedDeps) throws Exception {
         String input = command.replaceFirst("\\.install plugin", "").replaceFirst("\\.ip", "").trim();
+
+        // Issue #198: Install all plugins from an AutoPlug-Web Plugin Pack
+        if (input.startsWith("pack ")) {
+            String packArg = input.substring("pack ".length()).trim();
+            PluginPackInstaller.InstallSummary summary = PluginPackInstaller.installPack(
+                    packArg,
+                    entryCmd -> installPlugin(entryCmd, visitedDeps)
+            );
+            return summary.succeeded > 0 && summary.failed == 0;
+        }
+
         SearchResult result = null;
         String tempName = "NEW_PLUGIN";
         UpdaterConfig updaterConfig = new UpdaterConfig();

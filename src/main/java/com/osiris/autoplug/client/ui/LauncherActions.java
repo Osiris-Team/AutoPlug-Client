@@ -22,6 +22,9 @@ public interface LauncherActions {
     default String updateProfile(String id) throws Exception { throw unavailable(); }
     default void setTemplate(String id, boolean template) throws Exception { throw unavailable(); }
     default void addArtifact(String profileId, String jarPath, String modrinthId) throws Exception { throw unavailable(); }
+    default com.osiris.autoplug.client.profiles.SharedProfileClientService.RemoteProfileManifest fetchSharedProfilePreview(String profileIdOrUrl) throws Exception { throw unavailable(); }
+    default ProfileInfo importSharedProfile(String profileIdOrUrl, boolean optInSync) throws Exception { throw unavailable(); }
+    default String exportSharedProfileJson(String profileId) throws Exception { throw unavailable(); }
     default List<WorldInfo> worlds() throws Exception { return Collections.emptyList(); }
     default WorldInfo createWorld(String name, String serverProfileId, String clientProfileId) throws Exception { throw unavailable(); }
     default void setWorldEulaAccepted(String id, boolean accepted) throws Exception { throw unavailable(); }
@@ -50,20 +53,19 @@ public interface LauncherActions {
     default void selectAccount(String uuid) throws Exception { throw unavailable(); }
     default void removeAccount(String uuid) throws Exception { throw unavailable(); }
     default void signOut() throws Exception { }
-    default void useOfflineAccount(String name) throws Exception { throw unavailable(); }
 
     static UnsupportedOperationException unavailable() {
         return new UnsupportedOperationException("The launcher service is not available yet.");
     }
 
+    /** A saved, ownership-verified Microsoft account. */
     final class AccountInfo {
         public final String username, uuid;
-        public final boolean offline, active;
+        public final boolean active;
 
-        public AccountInfo(String username, String uuid, boolean offline, boolean active) {
+        public AccountInfo(String username, String uuid, boolean active) {
             this.username = username == null ? "" : username;
             this.uuid = uuid == null ? "" : uuid;
-            this.offline = offline;
             this.active = active;
         }
     }
@@ -165,7 +167,7 @@ public interface LauncherActions {
     }
 
     final class SettingsInfo {
-        public String java8 = "", java17 = "", java21 = "", defaultProfile = "", account = "Not signed in", activeAccountUuid = "", microsoftClientId = "";
+        public String java8 = "", java17 = "", java21 = "", defaultProfile = "", account = "Not signed in", activeAccountUuid = "";
         public Map<Integer, String> javaPaths = new LinkedHashMap<>();
         public int port = 25565;
         public boolean upnp = true;
@@ -173,7 +175,7 @@ public interface LauncherActions {
         public boolean fullscreen = true;
         /** Keep Minecraft settings/configs (including mods and plugins) intact between versions. Enabled by default. */
         public boolean keepConfigs = true;
-        /** True when signed into a verified Microsoft account (required by Mojang EULA for normal users). */
+        /** True when signed into a Microsoft account that passed the Minecraft: Java Edition ownership check. Launching requires it. */
         public boolean authenticated = false;
         /** Allocated maximum Minecraft client heap memory in MiB (default 4096 MiB = 4 GB). */
         public int maxMemoryMb = 4096;

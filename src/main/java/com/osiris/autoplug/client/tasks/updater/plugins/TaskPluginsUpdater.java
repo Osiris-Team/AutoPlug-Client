@@ -39,6 +39,7 @@ import java.io.DataOutputStream;
 import java.io.File;
 import java.lang.reflect.Type;
 import java.net.Socket;
+import java.net.URI;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -96,23 +97,32 @@ public class TaskPluginsUpdater extends BThread {
         }
         if (Server.isRunning()) throw new Exception("Cannot perform plugins update while server is running!");
 
-        boolean isPremiumServer = false;
+        boolean webDbAvailable = false;
+        String webDbUrl = null;
+        boolean sendServerKeyToWebDb = false;
         if (updaterConfig.plugins_updater_web_database.asBoolean()) {
             try {
+                webDbUrl = resolveWebDatabaseUrl(updaterConfig.plugins_updater_web_database_url.asString(), GD.OFFICIAL_WEBSITE);
+                sendServerKeyToWebDb = shouldSendServerKey(webDbUrl, GD.OFFICIAL_WEBSITE);
                 JsonObject obj = new JsonObject();
-                obj.addProperty("serverKey", generalConfig.server_key.asString());
+                String keyToSend = (sendServerKeyToWebDb && generalConfig.server_key.asString() != null)
+                        ? generalConfig.server_key.asString() : "";
+                obj.addProperty("serverKey", keyToSend);
                 obj.addProperty("name", "PluginName");
                 obj.addProperty("author", "PluginAuthor");
-                Json.post(GD.OFFICIAL_WEBSITE + "api/minecraft-plugin-details", obj);
-                isPremiumServer = true;
+                Json.post(webDbUrl, obj);
+                webDbAvailable = true;
+            } catch (IllegalArgumentException e) {
+                getWarnings().add(new BWarning(this, "Invalid plugins-updater.web-database.url configured: " + e.getMessage()));
             } catch (HttpErrorException e) {
                 if (e.getHttpErrorCode() == 403)
-                    getWarnings().add(new BWarning(this, "This server is either not registered or not premium," +
-                            " thus failed to fill in missing plugin details via the AutoPlug-Web database. Disable " +
-                            new UtilsLists().toString(updaterConfig.plugins_updater_web_database.getKeys())
-                            + " in the /autoplug/updater.yml to hide this warning."));
+                    getWarnings().add(new BWarning(this, "Plugin database returned 403 (public tier disabled or server not registered/premium). " +
+                            "Disable " + new UtilsLists().toString(updaterConfig.plugins_updater_web_database.getKeys())
+                            + " or configure a custom plugins-updater.web-database.url in /autoplug/updater.yml."));
+                else if (e.getHttpErrorCode() == 429)
+                    getWarnings().add(new BWarning(this, "Plugin database rate limit reached (429). Free/public lookups are rate-limited; upgrade to AutoPlug Premium or reduce check frequency."));
                 else if (e.getHttpErrorCode() == 404) {
-                    isPremiumServer = true;
+                    webDbAvailable = true;
                 } else
                     getWarnings().add(new BWarning(this, e));
             } catch (Exception e) {
@@ -180,23 +190,35 @@ public class TaskPluginsUpdater extends BThread {
                 if (installedPlugin.getBukkitId() != 0 && (bukkitId.asString() == null || bukkitId.asInt() == 0))
                     bukkitId.setValues(String.valueOf(installedPlugin.getBukkitId()));
 
-                // Fetch missing details from the AutoPlug-Web database
-                if (isPremiumServer) {
+                // Fetch missing details from the AutoPlug-Web or configured custom plugin database
+                boolean hasConfiguredSource = (spigotId.asString() != null && spigotId.asInt() != 0)
+                        || (bukkitId.asString() != null && bukkitId.asInt() != 0)
+                        || trimOrNull(modrinthId.asString()) != null
+                        || trimOrNull(hangarId.asString()) != null
+                        || trimOrNull(githubRepoName.asString()) != null
+                        || trimOrNull(jenkinsProjectUrl.asString()) != null
+                        || trimOrNull(mavenRepoUrl.asString()) != null
+                        || trimOrNull(customCheckURL.asString()) != null
+                        || trimOrNull(customDownloadURL.asString()) != null;
+                if (webDbAvailable && !hasConfiguredSource && webDbUrl != null) {
                     try {
                         if (plName != null && installedPlugin.getAuthor() != null && !installedPlugin.getAuthor().trim().isEmpty()) {
                             JsonObject request = new JsonObject();
-                            request.addProperty("serverKey", generalConfig.server_key.asString());
+                            String keyToSend = (sendServerKeyToWebDb && generalConfig.server_key.asString() != null)
+                                    ? generalConfig.server_key.asString() : "";
+                            request.addProperty("serverKey", keyToSend);
                             request.addProperty("name", plName);
                             request.addProperty("author", installedPlugin.getAuthor());
-                            JsonObject result = Json.post(GD.OFFICIAL_WEBSITE + "api/minecraft-plugin-details", request).getAsJsonObject();
+                            JsonObject result = Json.post(webDbUrl, request).getAsJsonObject();
                             Type typeOfSet = new TypeToken<HashSet<Entry>>() {
                             }.getType();
-                            Entry webSpigotId = getValidEntryWithMostUsages(gson.fromJson(result.get("spigotId").getAsString(), typeOfSet), updaterConfig.plugins_updater_web_database_min_usages.asInt());
-                            Entry webBukkitId = getValidEntryWithMostUsages(gson.fromJson(result.get("bukkitId").getAsString(), typeOfSet), updaterConfig.plugins_updater_web_database_min_usages.asInt());
-                            Entry webGithubRepoName = getValidEntryWithMostUsages(gson.fromJson(result.get("githubRepoName").getAsString(), typeOfSet), updaterConfig.plugins_updater_web_database_min_usages.asInt());
-                            Entry webGithubAssetName = getValidEntryWithMostUsages(gson.fromJson(result.get("githubAssetName").getAsString(), typeOfSet), updaterConfig.plugins_updater_web_database_min_usages.asInt());
-                            Entry webJenkinsProjectUrl = getValidEntryWithMostUsages(gson.fromJson(result.get("jenkinsProjectUrl").getAsString(), typeOfSet), updaterConfig.plugins_updater_web_database_min_usages.asInt());
-                            Entry webJenkinsArtifactName = getValidEntryWithMostUsages(gson.fromJson(result.get("jenkinsArtifactName").getAsString(), typeOfSet), updaterConfig.plugins_updater_web_database_min_usages.asInt());
+                            int minUsages = updaterConfig.plugins_updater_web_database_min_usages.asInt();
+                            Entry webSpigotId = parseWebDbEntry(result, "spigotId", typeOfSet, minUsages);
+                            Entry webBukkitId = parseWebDbEntry(result, "bukkitId", typeOfSet, minUsages);
+                            Entry webGithubRepoName = parseWebDbEntry(result, "githubRepoName", typeOfSet, minUsages);
+                            Entry webGithubAssetName = parseWebDbEntry(result, "githubAssetName", typeOfSet, minUsages);
+                            Entry webJenkinsProjectUrl = parseWebDbEntry(result, "jenkinsProjectUrl", typeOfSet, minUsages);
+                            Entry webJenkinsArtifactName = parseWebDbEntry(result, "jenkinsArtifactName", typeOfSet, minUsages);
 
                             if (webSpigotId != null && (spigotId.asString() == null || spigotId.asInt() == 0))
                                 spigotId.setValues(webSpigotId.key);
@@ -205,8 +227,8 @@ public class TaskPluginsUpdater extends BThread {
 
                             if (githubRepoName.asString() == null && githubAssetName.asString() == null
                                     && webGithubRepoName != null && webGithubAssetName != null
-                                    && (webSpigotId != null && webSpigotId.usage < webGithubRepoName.usage)
-                                    && (webBukkitId != null && webBukkitId.usage < webGithubRepoName.usage)) {
+                                    && (webSpigotId == null || webSpigotId.usage < webGithubRepoName.usage)
+                                    && (webBukkitId == null || webBukkitId.usage < webGithubRepoName.usage)) {
                                 spigotId.setValues("0");
                                 bukkitId.setValues("0");
                                 githubRepoName.setValues(webGithubRepoName.key);
@@ -214,8 +236,8 @@ public class TaskPluginsUpdater extends BThread {
                             }
                             if (jenkinsProjectUrl.asString() == null && jenkinsArtifactName.asString() == null
                                     && webJenkinsProjectUrl != null && webJenkinsArtifactName != null
-                                    && (webSpigotId != null && webSpigotId.usage < webJenkinsProjectUrl.usage)
-                                    && (webBukkitId != null && webBukkitId.usage < webJenkinsProjectUrl.usage)) {
+                                    && (webSpigotId == null || webSpigotId.usage < webJenkinsProjectUrl.usage)
+                                    && (webBukkitId == null || webBukkitId.usage < webJenkinsProjectUrl.usage)) {
                                 spigotId.setValues("0");
                                 bukkitId.setValues("0");
                                 jenkinsProjectUrl.setValues(webJenkinsProjectUrl.key);
@@ -223,8 +245,12 @@ public class TaskPluginsUpdater extends BThread {
                             }
                         }
                     } catch (HttpErrorException e) {
-                        if (e.getHttpErrorCode() != 404)
+                        if (e.getHttpErrorCode() == 429) {
+                            webDbAvailable = false;
+                            addWarning(new BWarning(this, "Plugin database rate limit reached (429) while looking up " + plName + "; skipping remaining database lookups for this run."));
+                        } else if (e.getHttpErrorCode() != 404) {
                             addWarning(new BWarning(this, e, "Issues for " + plName));
+                        }
                     } catch (Exception e) {
                         addWarning(new BWarning(this, e, "Issues for " + plName));
                     }
@@ -601,6 +627,72 @@ public class TaskPluginsUpdater extends BThread {
             } else {
                 getWarnings().add(new BWarning(this, new Exception("Failed to download plugin update(" + latest + ") for " + pl.getName() + " because of unsupported type: " + type)));
             }
+        }
+    }
+
+    /**
+     * Resolves the plugin-details database URL. If {@code configuredUrl} is blank, defaults to
+     * {@code officialWebsite + "api/minecraft-plugin-details"}. Only valid {@code http} or {@code https}
+     * URLs with a non-empty host are accepted.
+     */
+    public static String resolveWebDatabaseUrl(String configuredUrl, String officialWebsite) {
+        String trimmed = configuredUrl == null ? "" : configuredUrl.trim();
+        if (trimmed.isEmpty()) {
+            String base = (officialWebsite == null || officialWebsite.trim().isEmpty())
+                    ? "https://autoplug.one/"
+                    : officialWebsite.trim();
+            if (!base.endsWith("/")) base += "/";
+            return base + "api/minecraft-plugin-details";
+        }
+        URI uri;
+        try {
+            uri = URI.create(trimmed);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Malformed URL: " + trimmed, e);
+        }
+        String scheme = uri.getScheme();
+        if (scheme == null || (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https"))) {
+            throw new IllegalArgumentException("Only http:// or https:// URLs are allowed.");
+        }
+        if (uri.getHost() == null || uri.getHost().trim().isEmpty()) {
+            throw new IllegalArgumentException("URL must include a valid host.");
+        }
+        return trimmed;
+    }
+
+    /**
+     * Returns true only when {@code targetUrl} targets the exact same host (and effective port/scheme)
+     * as {@code officialWebsite}, preventing {@code server.key} disclosure to third-party custom databases.
+     */
+    public static boolean shouldSendServerKey(String targetUrl, String officialWebsite) {
+        if (targetUrl == null || officialWebsite == null) return false;
+        try {
+            URI target = URI.create(targetUrl.trim());
+            URI official = URI.create(officialWebsite.trim());
+            if (target.getHost() == null || official.getHost() == null) return false;
+            if (!target.getHost().equalsIgnoreCase(official.getHost())) return false;
+            String targetScheme = target.getScheme() == null ? "" : target.getScheme().toLowerCase(Locale.ROOT);
+            String officialScheme = official.getScheme() == null ? "" : official.getScheme().toLowerCase(Locale.ROOT);
+            if (!targetScheme.equals(officialScheme)) return false;
+            int targetPort = target.getPort() != -1 ? target.getPort() : ("https".equals(targetScheme) ? 443 : 80);
+            int officialPort = official.getPort() != -1 ? official.getPort() : ("https".equals(officialScheme) ? 443 : 80);
+            return targetPort == officialPort;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private Entry parseWebDbEntry(JsonObject result, String field, Type typeOfSet, int minUsages) {
+        if (result == null || !result.has(field) || result.get(field).isJsonNull()) return null;
+        try {
+            String raw = result.get(field).isJsonPrimitive()
+                    ? result.get(field).getAsString()
+                    : result.get(field).toString();
+            if (raw == null || raw.trim().isEmpty()) return null;
+            HashSet<Entry> set = gson.fromJson(raw, typeOfSet);
+            return getValidEntryWithMostUsages(set, minUsages);
+        } catch (Exception ignored) {
+            return null;
         }
     }
 

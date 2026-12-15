@@ -324,6 +324,14 @@ public abstract class DefaultConnection implements AutoCloseable {
         }
 
         @Override
+        public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+            if (!future.isDone()) {
+                future.completeExceptionally(new java.io.IOException("Connection closed before authentication completed."));
+            }
+            super.channelInactive(ctx);
+        }
+
+        @Override
         public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
             future.completeExceptionally(cause);
             ctx.close();

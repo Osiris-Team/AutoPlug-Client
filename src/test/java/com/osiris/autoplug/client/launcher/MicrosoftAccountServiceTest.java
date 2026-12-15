@@ -39,7 +39,7 @@ class MicrosoftAccountServiceTest {
 
     @Test void refreshUsesRegisteredClientAndRotatesRefreshToken() throws Exception {
         Exchange transport = new Exchange();
-        MinecraftAccount expired = new MinecraftAccount("LicensedPlayer", UUID, "expired", "old-refresh", CLIENT_ID, "12345", false, Instant.EPOCH);
+        MinecraftAccount expired = new MinecraftAccount("LicensedPlayer", UUID, "expired", "old-refresh", CLIENT_ID, "12345", Instant.EPOCH);
         assertTrue(expired.needsRefresh());
         MinecraftAccount account = new MicrosoftAccountService(transport).refresh(expired);
         assertEquals("rotated-refresh", account.refreshToken);
@@ -49,14 +49,14 @@ class MicrosoftAccountServiceTest {
 
     @Test void unlicensedAccountNeverBecomesLaunchIdentity() {
         Exchange transport = new Exchange(); transport.licensed = false;
-        MinecraftAccount expired = new MinecraftAccount("LicensedPlayer", UUID, "expired", "old-refresh", CLIENT_ID, "12345", false, Instant.EPOCH);
+        MinecraftAccount expired = new MinecraftAccount("LicensedPlayer", UUID, "expired", "old-refresh", CLIENT_ID, "12345", Instant.EPOCH);
         IOException error = assertThrows(IOException.class, () -> new MicrosoftAccountService(transport).refresh(expired));
         assertTrue(error.getMessage().contains("entitlement"));
         assertFalse(transport.paths.contains("/minecraft/profile"));
     }
 
     @Test void accountPersistenceAndDiagnosticOutputDoNotExposeTokens() throws Exception {
-        MinecraftAccount account = new MinecraftAccount("LicensedPlayer", UUID, "secret-minecraft", "secret-refresh", CLIENT_ID, "12345", false, Instant.now().plusSeconds(3600));
+        MinecraftAccount account = new MinecraftAccount("LicensedPlayer", UUID, "secret-minecraft", "secret-refresh", MicrosoftAccountService.CLIENT_ID, "12345", Instant.now().plusSeconds(3600));
         AccountStore store = new AccountStore(temporary.resolve("accounts.json"));
         store.save(account); store.save(account);
         assertEquals(1, store.list().size()); assertEquals("secret-refresh", store.list().get(0).refreshToken);
@@ -67,12 +67,20 @@ class MicrosoftAccountServiceTest {
         store.remove(UUID); assertTrue(store.list().isEmpty());
     }
 
-    @Test void offlineAccountsHaveDeterministicDistinctIdentities() {
-        MinecraftAccount one = MinecraftAccount.offline("PlayerOne");
-        assertEquals(one.uuid, MinecraftAccount.offline("PlayerOne").uuid);
-        assertNotEquals(one.uuid, MinecraftAccount.offline("PlayerTwo").uuid);
-        assertFalse(one.needsRefresh()); assertTrue(one.offline);
-        assertThrows(IllegalArgumentException.class, () -> MinecraftAccount.offline("bad player"));
+    @Test void accountStoreIgnoresLegacyOfflineAndForeignClientIds() throws Exception {
+        java.nio.file.Path file = temporary.resolve("accounts.json");
+        String json = "{\"accounts\":["
+                + "{\"username\":\"OfflineGuy\",\"uuid\":\"" + UUID + "\",\"accessToken\":\"0\",\"refreshToken\":\"\",\"clientId\":\"\",\"xuid\":\"\",\"offline\":true,\"expiresAt\":\"2099-01-01T00:00:00Z\"},"
+                + "{\"username\":\"ForeignApp\",\"uuid\":\"" + UUID + "\",\"accessToken\":\"tok\",\"refreshToken\":\"ref\",\"clientId\":\"11111111-1111-1111-1111-111111111111\",\"xuid\":\"1\",\"offline\":false,\"expiresAt\":\"2099-01-01T00:00:00Z\"},"
+                + "{\"username\":\"ValidUser\",\"uuid\":\"" + UUID + "\",\"accessToken\":\"tok\",\"refreshToken\":\"ref\",\"clientId\":\"" + MicrosoftAccountService.CLIENT_ID + "\",\"xuid\":\"1\",\"expiresAt\":\"2099-01-01T00:00:00Z\"}"
+                + "]}";
+        java.nio.file.Files.write(file, json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        AccountStore store = new AccountStore(file);
+        List<MinecraftAccount> loaded = store.list();
+        assertEquals(1, loaded.size());
+        assertEquals("ValidUser", loaded.get(0).username);
+        assertThrows(IllegalArgumentException.class, () -> new MinecraftAccount("bad player", UUID, "tok", "", MicrosoftAccountService.CLIENT_ID, "", Instant.now()));
+        assertThrows(IllegalArgumentException.class, () -> new MinecraftAccount("Player", UUID, "", "", MicrosoftAccountService.CLIENT_ID, "", Instant.now()));
     }
 
     private static final class Exchange implements MicrosoftAccountService.Transport {

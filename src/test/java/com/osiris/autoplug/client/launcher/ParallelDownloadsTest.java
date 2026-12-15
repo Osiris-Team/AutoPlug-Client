@@ -77,7 +77,7 @@ class ParallelDownloadsTest {
             JsonArray versions = new JsonArray(); versions.add(version);
             JsonObject manifest = new JsonObject(); manifest.add("versions", versions); server.add("/manifest", bytes(manifest.toString()), false);
             MinecraftLauncher launcher = launcher(server);
-            LaunchRequest request = new LaunchRequest(temporary.resolve("game"), "fixture", "VANILLA", null, MinecraftAccount.offline("Player"), null, 0);
+            LaunchRequest request = new LaunchRequest(temporary.resolve("game"), "fixture", "VANILLA", null, fixtureAccount(), null, 0);
             List<String> callbacks = new ArrayList<>();
             List<DownloadProgress.Event> events = new CopyOnWriteArrayList<>();
             PreparedLaunch prepared;
@@ -262,8 +262,8 @@ class ParallelDownloadsTest {
         for (String version : Arrays.asList("1.16.5", "1.21.1")) {
             JsonObject vanilla = MinecraftLauncherTest.fixture(version);
             for (String loader : Arrays.asList("VANILLA", "FABRIC", "FORGE", "NEOFORGE", "QUILT")) {
-                LaunchRequest defaults = new LaunchRequest(temporary, version, loader, null, MinecraftAccount.offline("Player"), null, 0);
-                LaunchRequest windowed = new LaunchRequest(temporary, version, loader, null, MinecraftAccount.offline("Player"), null, 0, false);
+                LaunchRequest defaults = new LaunchRequest(temporary, version, loader, null, fixtureAccount(), null, 0);
+                LaunchRequest windowed = new LaunchRequest(temporary, version, loader, null, fixtureAccount(), null, 0, false);
                 assertTrue(defaults.fullscreen);
                 List<String> args = arguments(vanilla, defaults);
                 assertEquals(1, Collections.frequency(args, "--fullscreen"));
@@ -271,7 +271,11 @@ class ParallelDownloadsTest {
                 assertFalse(arguments(vanilla, windowed).contains("--fullscreen"));
             }
         }
-        assertFalse(new LaunchRequest(temporary, "1.21.1", "VANILLA", null, MinecraftAccount.offline("Player"), null, 0, "World", false).fullscreen);
+        assertFalse(new LaunchRequest(temporary, "1.21.1", "VANILLA", null, fixtureAccount(), null, 0, "World", false).fullscreen);
+    }
+
+    private static MinecraftAccount fixtureAccount() {
+        return new MinecraftAccount("Player", "00000000000000000000000000000001", "fixture-token", "", MicrosoftAccountService.CLIENT_ID, "0", java.time.Instant.now().plusSeconds(3600));
     }
 
     private List<String> arguments(JsonObject metadata, LaunchRequest request) throws Exception {

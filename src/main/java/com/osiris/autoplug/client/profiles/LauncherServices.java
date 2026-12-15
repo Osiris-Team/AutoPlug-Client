@@ -15,7 +15,7 @@ import java.util.zip.ZipFile;
 public class LauncherServices implements LauncherActions, AutoCloseable {
     public class State {
         public SettingsInfo settings = new SettingsInfo();
-        public String offlineName = "Player", selectedAccount = "";
+        public String selectedAccount = "";
         public Map<String, String> launchChoices = new LinkedHashMap<>();
         public Map<String, Long> worldPlaytimeSeconds = new LinkedHashMap<>();
     }
@@ -41,8 +41,8 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
     private final Map<String, ProfileUpdates.Plan> plans = new ConcurrentHashMap<>();
     private final JsonFiles json = new JsonFiles();
     private State state;
+    /** The signed-in, ownership-verified Microsoft account, or null when nobody is signed in. */
     private volatile MinecraftAccount account;
-    private boolean explicitOffline;
     // World preparation and its client callback run on the requesting worker. Keep
     // its identity stable if a settings worker switches accounts during installation.
     private final ThreadLocal<MinecraftAccount> worldAccount = new ThreadLocal<>();
@@ -71,14 +71,11 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         if (state.launchChoices == null) state.launchChoices = new LinkedHashMap<>();
         if (state.worldPlaytimeSeconds == null) state.worldPlaytimeSeconds = new LinkedHashMap<>();
         if (state.settings.javaPaths == null) state.settings.javaPaths = new LinkedHashMap<>();
-        account = MinecraftAccount.offline(state.offlineName == null ? "Player" : state.offlineName);
-        explicitOffline = state.offlineName != null && !state.offlineName.isEmpty() && !"Player".equals(state.offlineName);
+        account = null;
         if (state.settings.rememberAccount) {
             List<MinecraftAccount> savedAccounts = accounts.list();
-            for (MinecraftAccount saved : savedAccounts) if (saved.uuid.equals(state.selectedAccount)) { account = saved; explicitOffline = false; }
-            if (account.offline && !explicitOffline) {
-                for (MinecraftAccount saved : savedAccounts) if (!saved.offline) { account = saved; state.selectedAccount = saved.uuid; break; }
-            }
+            for (MinecraftAccount saved : savedAccounts) if (saved.uuid.equals(state.selectedAccount)) account = saved;
+            if (account == null && !savedAccounts.isEmpty()) { account = savedAccounts.get(0); state.selectedAccount = account.uuid; }
         }
         if (!state.settings.rememberAccount) forgetStoredAccounts();
         applyRuntimeSettings(state.settings);
@@ -133,6 +130,28 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
     @Override public ProfileInfo createProfile(String name, String version, String loader, String type, boolean template) throws Exception {
         Profile p = profiles.create(name, version, loader, ProfileType.valueOf(type.toUpperCase(Locale.ROOT).replace('-', '_')));
         p.template = template; profiles.save(p); return info(p);
+    }
+    @Override public SharedProfileClientService.RemoteProfileManifest fetchSharedProfilePreview(String profileIdOrUrl) throws Exception {
+        return SharedProfileClientService.fetchProfile(profileIdOrUrl, com.osiris.autoplug.client.utils.GD.OFFICIAL_WEBSITE);
+    }
+    @Override public ProfileInfo importSharedProfile(String profileIdOrUrl, boolean optInSync) throws Exception {
+        SharedProfileClientService.ImportSummary summary = SharedProfileClientService.fetchAndImport(
+                profileIdOrUrl,
+                profiles,
+                cmd -> com.osiris.autoplug.client.console.Commands.execute(cmd),
+                optInSync
+        );
+        if (summary.manifest.serverAddress != null && !summary.manifest.serverAddress.trim().isEmpty()) {
+            try {
+                servers.add(summary.manifest.name, summary.manifest.serverAddress);
+            } catch (Exception ignored) {
+                // Non-fatal if server entry already exists or cannot be persisted
+            }
+        }
+        return info(summary.profile);
+    }
+    @Override public String exportSharedProfileJson(String profileId) throws Exception {
+        return SharedProfileClientService.exportSafeManifestJson(profiles.get(profileId));
     }
     @Override public ProfileInfo cloneProfile(String sourceId, String name, String targetVersion, String loader) throws Exception {
         requireIdle(sourceId);
@@ -285,7 +304,7 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         MinecraftAccount current = currentAccount();
         worldAccount.set(current);
         try {
-            WorldSession session = worldService.launch(id, share, !current.offline);
+            WorldSession session = worldService.launch(id, share, true);
             onlineWorldStartedAt.put(id, System.currentTimeMillis());
             progress.accept("World ready on localhost:" + session.getPort());
             if (share) progress.accept(session.getShareResult().getMessage());
@@ -460,7 +479,10 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
             saveState();
         } catch (IOException ignored) { }
     }
+    /** Every client launch path goes through here: no verified Microsoft account, no gameplay. */
     private synchronized MinecraftAccount currentAccount() throws Exception {
+        if (account == null)
+            throw new IOException("Sign in with a Microsoft account that owns Minecraft: Java Edition before launching.");
         if (account.needsRefresh()) {
             account = microsoft.refresh(account);
             if (state.settings.rememberAccount) accounts.save(account);
@@ -471,7 +493,7 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         SettingsInfo copy = new SettingsInfo();
         copy.java8 = state.settings.java8; copy.java17 = state.settings.java17; copy.java21 = state.settings.java21;
         copy.javaPaths = new LinkedHashMap<>(state.settings.javaPaths); copy.defaultProfile = state.settings.defaultProfile;
-        copy.port = state.settings.port; copy.upnp = state.settings.upnp; copy.microsoftClientId = state.settings.microsoftClientId;
+        copy.port = state.settings.port; copy.upnp = state.settings.upnp;
         copy.fullscreen = state.settings.fullscreen; copy.rememberAccount = state.settings.rememberAccount;
         copy.keepConfigs = state.settings.keepConfigs;
         copy.maxMemoryMb = state.settings.maxMemoryMb > 0 ? state.settings.maxMemoryMb : 4096;
@@ -481,10 +503,10 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         copy.onLaunchBehavior = state.settings.onLaunchBehavior == null || state.settings.onLaunchBehavior.isEmpty() ? "Keep open" : state.settings.onLaunchBehavior;
         copy.autoCheckUpdates = state.settings.autoCheckUpdates;
         copy.showConsoleOnCrash = state.settings.showConsoleOnCrash;
-        copy.authenticated = !account.offline;
-        copy.activeAccountUuid = account.uuid;
-        copy.account = !account.offline ? (account.username + " (Microsoft)")
-                : (explicitOffline ? (account.username + " (offline)") : "Not signed in");
+        MinecraftAccount active = account;
+        copy.authenticated = active != null;
+        copy.activeAccountUuid = active == null ? "" : active.uuid;
+        copy.account = active == null ? "Not signed in" : (active.username + " (Microsoft)");
         return copy;
     }
     @Override public synchronized void saveSettings(SettingsInfo settings) throws Exception {
@@ -513,13 +535,11 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         signInMicrosoft(instructions, false);
     }
     @Override public void signInMicrosoft(Consumer<String> instructions, boolean useDeviceCode) throws Exception {
-        String configuredId; synchronized (this) { configuredId = state.settings.microsoftClientId; }
-        String clientId = MicrosoftAccountService.resolveClientId(configuredId);
         MinecraftAccount signedIn;
         if (!useDeviceCode) {
             MicrosoftAccountService.LoopbackLogin loopback = null;
             try {
-                loopback = microsoft.beginLoopbackLogin(clientId);
+                loopback = microsoft.beginLoopbackLogin();
             } catch (IOException bindFailure) {
                 progress.accept("Localhost browser sign-in unavailable (" + bindFailure.getMessage() + "); falling back to one-time code.");
             }
@@ -531,17 +551,17 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
                     loopback.close();
                 }
             } else {
-                MicrosoftAccountService.DeviceLogin device = microsoft.beginLogin(clientId);
+                MicrosoftAccountService.DeviceLogin device = microsoft.beginLogin();
                 instructions.accept(device.message);
                 signedIn = microsoft.completeLogin(device);
             }
         } else {
-            MicrosoftAccountService.DeviceLogin device = microsoft.beginLogin(clientId);
+            MicrosoftAccountService.DeviceLogin device = microsoft.beginLogin();
             instructions.accept(device.message);
             signedIn = microsoft.completeLogin(device);
         }
         synchronized (this) {
-            account = signedIn; explicitOffline = false; state.selectedAccount = account.uuid;
+            account = signedIn; state.selectedAccount = account.uuid;
             if (state.settings.rememberAccount) accounts.save(account);
             saveState();
         }
@@ -550,18 +570,14 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
     @Override public synchronized List<AccountInfo> accounts() throws Exception {
         List<AccountInfo> result = new ArrayList<>();
         Set<String> seen = new HashSet<>();
+        MinecraftAccount active = account;
         if (state.settings.rememberAccount) {
             for (MinecraftAccount saved : accounts.list()) {
-                boolean active = !account.offline && saved.uuid.equals(account.uuid);
-                result.add(new AccountInfo(saved.username, saved.uuid, saved.offline, active));
+                result.add(new AccountInfo(saved.username, saved.uuid, active != null && saved.uuid.equals(active.uuid)));
                 seen.add(saved.uuid);
             }
         }
-        if (!account.offline && !seen.contains(account.uuid)) {
-            result.add(new AccountInfo(account.username, account.uuid, false, true));
-        } else if (account.offline && explicitOffline) {
-            result.add(new AccountInfo(account.username, account.uuid, true, true));
-        }
+        if (active != null && !seen.contains(active.uuid)) result.add(new AccountInfo(active.username, active.uuid, true));
         return result;
     }
     @Override public synchronized void selectAccount(String uuid) throws Exception {
@@ -570,7 +586,6 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         for (MinecraftAccount saved : accounts.list()) {
             if (saved.uuid.equalsIgnoreCase(clean)) {
                 account = saved;
-                explicitOffline = saved.offline;
                 state.selectedAccount = saved.uuid;
                 saveState();
                 return;
@@ -582,34 +597,18 @@ public class LauncherServices implements LauncherActions, AutoCloseable {
         if (uuid == null || uuid.trim().isEmpty()) return;
         String clean = uuid.replace("-", "").trim();
         accounts.remove(clean);
-        if (!account.offline && account.uuid.equalsIgnoreCase(clean)) {
+        if (account != null && account.uuid.equalsIgnoreCase(clean)) {
             List<MinecraftAccount> remaining = accounts.list();
-            MinecraftAccount fallback = null;
-            for (MinecraftAccount saved : remaining) {
-                if (!saved.offline) { fallback = saved; break; }
-            }
-            if (fallback != null) {
-                account = fallback;
-                explicitOffline = false;
-                state.selectedAccount = fallback.uuid;
-            } else {
-                account = MinecraftAccount.offline("Player");
-                explicitOffline = false;
-                state.selectedAccount = "";
-            }
+            account = remaining.isEmpty() ? null : remaining.get(0);
+            state.selectedAccount = account == null ? "" : account.uuid;
             saveState();
         }
     }
     @Override public synchronized void signOut() throws Exception {
-        account = MinecraftAccount.offline("Player");
-        explicitOffline = false;
+        account = null;
         state.selectedAccount = "";
-        state.offlineName = "Player";
         forgetStoredAccounts();
         saveState();
-    }
-    @Override public synchronized void useOfflineAccount(String name) throws Exception {
-        account = MinecraftAccount.offline(name); explicitOffline = true; state.offlineName = name; state.selectedAccount = ""; saveState();
     }
     private void saveState() throws IOException { json.write(root.resolve("settings.json"), state); }
     private void forgetStoredAccounts() throws IOException { for (MinecraftAccount saved : accounts.list()) accounts.remove(saved.uuid); }

@@ -224,8 +224,8 @@ class LauncherProFeaturesTest {
         Path root = tmp.resolve("autoplug-data");
         Files.createDirectories(root);
         AccountStore store = new AccountStore(root.resolve("accounts.json"));
-        MinecraftAccount acc1 = new MinecraftAccount("Alex", "11111111111111111111111111111111", "tok1", "ref1", "cid", "x1", false, Instant.now().plusSeconds(3600));
-        MinecraftAccount acc2 = new MinecraftAccount("Steve", "22222222222222222222222222222222", "tok2", "ref2", "cid", "x2", false, Instant.now().plusSeconds(3600));
+        MinecraftAccount acc1 = new MinecraftAccount("Alex", "11111111111111111111111111111111", "tok1", "ref1", com.osiris.autoplug.client.launcher.MicrosoftAccountService.CLIENT_ID, "x1", Instant.now().plusSeconds(3600));
+        MinecraftAccount acc2 = new MinecraftAccount("Steve", "22222222222222222222222222222222", "tok2", "ref2", com.osiris.autoplug.client.launcher.MicrosoftAccountService.CLIENT_ID, "x2", Instant.now().plusSeconds(3600));
         store.save(acc1);
         store.save(acc2);
 

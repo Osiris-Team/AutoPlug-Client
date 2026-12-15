@@ -29,9 +29,14 @@ public final class AccountStore {
             JsonArray accounts = LauncherFiles.readJson(file).getAsJsonArray("accounts");
             for (JsonElement value : accounts) {
                 JsonObject a = value.getAsJsonObject();
+                // Legacy offline/local-username entries and accounts issued to any other application ID
+                // are ignored: only Microsoft accounts verified through AutoPlug's own AppID may launch.
+                if (a.has("offline") && a.get("offline").getAsBoolean()) continue;
+                String clientId = a.has("clientId") ? a.get("clientId").getAsString() : "";
+                if (!MicrosoftAccountService.CLIENT_ID.equals(clientId)) continue;
                 result.add(new MinecraftAccount(a.get("username").getAsString(), a.get("uuid").getAsString(),
                         a.get("accessToken").getAsString(), a.get("refreshToken").getAsString(),
-                        a.get("clientId").getAsString(), a.get("xuid").getAsString(), a.get("offline").getAsBoolean(),
+                        clientId, a.get("xuid").getAsString(),
                         Instant.parse(a.get("expiresAt").getAsString())));
             }
         } catch (RuntimeException e) { throw new IOException("Account settings could not be read. Sign in again or restore the settings file.", e); }
@@ -39,7 +44,7 @@ public final class AccountStore {
     }
     public synchronized void save(MinecraftAccount account) throws IOException {
         List<MinecraftAccount> accounts = list();
-        accounts.removeIf(existing -> existing.uuid.equals(account.uuid) && existing.offline == account.offline);
+        accounts.removeIf(existing -> existing.uuid.equals(account.uuid));
         accounts.add(account);
         write(accounts);
     }
@@ -56,7 +61,7 @@ public final class AccountStore {
             value.addProperty("username", account.username); value.addProperty("uuid", account.uuid);
             value.addProperty("accessToken", account.accessToken); value.addProperty("refreshToken", account.refreshToken);
             value.addProperty("clientId", account.clientId); value.addProperty("xuid", account.xuid);
-            value.addProperty("offline", account.offline); value.addProperty("expiresAt", account.expiresAt.toString());
+            value.addProperty("expiresAt", account.expiresAt.toString());
             array.add(value);
         }
         JsonObject root = new JsonObject(); root.add("accounts", array);

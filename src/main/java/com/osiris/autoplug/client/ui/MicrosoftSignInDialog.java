@@ -31,12 +31,12 @@ final class MicrosoftSignInDialog extends JDialog {
 
     @FunctionalInterface
     interface SignInRunner {
-        void run(String clientId, boolean remember, Consumer<String> onInstruction) throws Exception;
+        void run(boolean remember, Consumer<String> onInstruction) throws Exception;
     }
 
     @FunctionalInterface
     interface ModeAwareSignInRunner {
-        void run(String clientId, boolean remember, boolean useDeviceCode, Consumer<String> onInstruction) throws Exception;
+        void run(boolean remember, boolean useDeviceCode, Consumer<String> onInstruction) throws Exception;
     }
 
     static final class DevicePrompt {
@@ -56,14 +56,12 @@ final class MicrosoftSignInDialog extends JDialog {
         final String explanation;
         final String helpLabel;
         final String helpUrl;
-        final boolean needsClientId;
 
-        FriendlyError(String title, String explanation, String helpLabel, String helpUrl, boolean needsClientId) {
+        FriendlyError(String title, String explanation, String helpLabel, String helpUrl) {
             this.title = title;
             this.explanation = explanation;
             this.helpLabel = helpLabel;
             this.helpUrl = helpUrl;
-            this.needsClientId = needsClientId;
         }
     }
 
@@ -72,10 +70,6 @@ final class MicrosoftSignInDialog extends JDialog {
     private final boolean supportsDeviceFallback;
     private final CardLayout bodyCards = new CardLayout();
     private final JPanel bodyHost = DashboardTheme.transparent(bodyCards);
-
-    // Setup card (only shown when no Microsoft App Client ID is configured yet)
-    private final JTextField clientIdField = new JTextField(26);
-    private final JLabel setupNote = new JLabel();
 
     // Active 1-click Loopback browser card (primary!)
     private final JButton loopbackOpenBtn = new JButton("Open Microsoft sign-in in browser", DashboardTheme.icon("link", 13));
@@ -116,18 +110,18 @@ final class MicrosoftSignInDialog extends JDialog {
     private volatile boolean forceDeviceCode;
     private boolean autoOpenedForAttempt;
 
-    MicrosoftSignInDialog(Window owner, String actionDescription, String initialClientId, boolean initialRemember,
+    MicrosoftSignInDialog(Window owner, String actionDescription, boolean initialRemember,
                           SignInRunner runner, Consumer<String> browserOpener) {
-        this(owner, actionDescription, initialClientId, initialRemember,
-                (cid, rem, useDevice, onInstr) -> runner.run(cid, rem, onInstr), browserOpener, false);
+        this(owner, actionDescription, initialRemember,
+                (rem, useDevice, onInstr) -> runner.run(rem, onInstr), browserOpener, false);
     }
 
-    MicrosoftSignInDialog(Window owner, String actionDescription, String initialClientId, boolean initialRemember,
+    MicrosoftSignInDialog(Window owner, String actionDescription, boolean initialRemember,
                           ModeAwareSignInRunner runner, Consumer<String> browserOpener) {
-        this(owner, actionDescription, initialClientId, initialRemember, runner, browserOpener, true);
+        this(owner, actionDescription, initialRemember, runner, browserOpener, true);
     }
 
-    private MicrosoftSignInDialog(Window owner, String actionDescription, String initialClientId, boolean initialRemember,
+    private MicrosoftSignInDialog(Window owner, String actionDescription, boolean initialRemember,
                                   ModeAwareSignInRunner runner, Consumer<String> browserOpener, boolean supportsDeviceFallback) {
         super(owner, "Sign in to Minecraft", ModalityType.APPLICATION_MODAL);
         this.runner = runner;
@@ -137,9 +131,6 @@ final class MicrosoftSignInDialog extends JDialog {
         setResizable(false);
         rememberBox.setSelected(initialRemember);
         rememberBox.setName("ms-remember");
-
-        String resolvedCid = com.osiris.autoplug.client.launcher.MicrosoftAccountService.resolveClientId(initialClientId);
-        clientIdField.setText(resolvedCid);
 
         JPanel root = DashboardTheme.surface(new BorderLayout(0, 12), 16);
         root.setPreferredSize(new Dimension(470, 340));
@@ -163,7 +154,6 @@ final class MicrosoftSignInDialog extends JDialog {
 
         bodyHost.add(buildLoopbackCard(), "loopback");
         bodyHost.add(buildGuidedCard(), "guided");
-        bodyHost.add(buildSetupCard(), "setup");
         bodyHost.add(buildErrorCard(), "error");
         root.add(bodyHost, BorderLayout.CENTER);
 
@@ -185,12 +175,7 @@ final class MicrosoftSignInDialog extends JDialog {
 
         addWindowListener(new WindowAdapter() {
             @Override public void windowOpened(WindowEvent e) {
-                if (clientIdField.getText().trim().isEmpty()) {
-                    bodyCards.show(bodyHost, "setup");
-                    clientIdField.requestFocusInWindow();
-                } else {
-                    startSignInAttempt();
-                }
+                startSignInAttempt();
             }
             @Override public void windowClosing(WindowEvent e) {
                 cancelAndClose();
@@ -324,55 +309,6 @@ final class MicrosoftSignInDialog extends JDialog {
         return card;
     }
 
-    private JPanel buildSetupCard() {
-        JPanel card = DashboardTheme.transparent(DashboardTheme.verticalStack());
-        JTextArea info = new JTextArea(3, 36);
-        info.setEditable(false);
-        info.setOpaque(false);
-        info.setLineWrap(true);
-        info.setWrapStyleWord(true);
-        info.setFocusable(false);
-        info.setFont(info.getFont().deriveFont(11.5f));
-        info.setText("This build has no embedded Microsoft App Client ID yet. Enter your registered public Entra App Client ID once "
-                + "(no password is ever entered in AutoPlug) — after that, sign-in runs automatically and stays remembered.");
-        DashboardTheme.tint(info, false);
-        card.add(info);
-        card.add(Box.createVerticalStrut(8));
-
-        JLabel cidLbl = stepLabel("Microsoft App Client ID");
-        card.add(cidLbl);
-        card.add(Box.createVerticalStrut(4));
-        clientIdField.setName("ms-client-id");
-        DashboardTheme.compact(clientIdField);
-        clientIdField.putClientProperty("JTextField.placeholderText", "e.g. 00000000-0000-0000-0000-000000000000");
-        clientIdField.addActionListener(e -> submitSetupClientId());
-        card.add(clientIdField);
-        card.add(Box.createVerticalStrut(8));
-
-        JPanel btnRow = DashboardTheme.transparent(new FlowLayout(FlowLayout.LEFT, 6, 0));
-        JButton startBtn = new JButton("Continue to Microsoft", DashboardTheme.icon("login", 13));
-        startBtn.setName("ms-start-setup");
-        DashboardTheme.compact(startBtn);
-        DashboardTheme.primary(startBtn);
-        startBtn.addActionListener(e -> submitSetupClientId());
-        btnRow.add(startBtn);
-
-        JButton helpLink = new JButton("How to get a Client ID (Guide)", DashboardTheme.icon("link", 12));
-        helpLink.setName("ms-client-id-guide");
-        DashboardTheme.compact(helpLink);
-        helpLink.setToolTipText("Opens Microsoft's public App Registration guide (no login required to read)");
-        helpLink.addActionListener(e -> browserOpener.accept("https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app"));
-        btnRow.add(helpLink);
-        card.add(btnRow);
-        card.add(Box.createVerticalStrut(6));
-
-        setupNote.putClientProperty("html.disable", Boolean.TRUE);
-        setupNote.setFont(setupNote.getFont().deriveFont(11f));
-        setupNote.setForeground(DashboardTheme.errorColor());
-        card.add(setupNote);
-        return card;
-    }
-
     private JPanel buildErrorCard() {
         JPanel card = DashboardTheme.transparent(DashboardTheme.verticalStack());
         errorTitle.setName("ms-error-title");
@@ -420,16 +356,6 @@ final class MicrosoftSignInDialog extends JDialog {
         return card;
     }
 
-    private void submitSetupClientId() {
-        String cid = clientIdField.getText().trim();
-        if (!cid.matches("[A-Za-z0-9-]{8,128}")) {
-            setupNote.setText("Please enter a valid Microsoft App Client ID (letters, numbers, and dashes).");
-            return;
-        }
-        setupNote.setText("");
-        startSignInAttempt();
-    }
-
     private void startSignInAttempt() {
         Future<?> prev = activeTask;
         if (prev != null) prev.cancel(true);
@@ -446,12 +372,11 @@ final class MicrosoftSignInDialog extends JDialog {
         loopbackStatus.setText("Preparing 1-click browser sign-in…");
         bodyCards.show(bodyHost, (supportsDeviceFallback && !forceDeviceCode) ? "loopback" : "guided");
 
-        String cid = clientIdField.getText().trim();
         boolean remember = rememberBox.isSelected();
         boolean useDevice = forceDeviceCode;
         activeTask = worker.submit(() -> {
             try {
-                runner.run(cid, remember, useDevice, this::handleInstructionOffEdt);
+                runner.run(remember, useDevice, this::handleInstructionOffEdt);
                 if (closed.get() || Thread.currentThread().isInterrupted()) return;
                 succeeded = true;
                 SwingUtilities.invokeLater(() -> {
@@ -469,24 +394,18 @@ final class MicrosoftSignInDialog extends JDialog {
                 FriendlyError friendly = explainError(t);
                 SwingUtilities.invokeLater(() -> {
                     if (closed.get()) return;
-                    if (friendly.needsClientId) {
-                        setupNote.setText(friendly.explanation);
-                        bodyCards.show(bodyHost, "setup");
-                        clientIdField.requestFocusInWindow();
+                    errorTitle.setText(friendly.title);
+                    errorBody.setText(friendly.explanation);
+                    if (friendly.helpLabel != null && friendly.helpUrl != null) {
+                        activeHelpUrl = friendly.helpUrl;
+                        errorHelpBtn.setText(friendly.helpLabel);
+                        errorHelpBtn.setVisible(true);
                     } else {
-                        errorTitle.setText(friendly.title);
-                        errorBody.setText(friendly.explanation);
-                        if (friendly.helpLabel != null && friendly.helpUrl != null) {
-                            activeHelpUrl = friendly.helpUrl;
-                            errorHelpBtn.setText(friendly.helpLabel);
-                            errorHelpBtn.setVisible(true);
-                        } else {
-                            activeHelpUrl = "";
-                            errorHelpBtn.setVisible(false);
-                        }
-                        errorFallbackBtn.setVisible(supportsDeviceFallback && !forceDeviceCode);
-                        bodyCards.show(bodyHost, "error");
+                        activeHelpUrl = "";
+                        errorHelpBtn.setVisible(false);
                     }
+                    errorFallbackBtn.setVisible(supportsDeviceFallback && !forceDeviceCode);
+                    bodyCards.show(bodyHost, "error");
                 });
             }
         });
@@ -537,7 +456,6 @@ final class MicrosoftSignInDialog extends JDialog {
     }
 
     boolean isSucceeded() { return succeeded; }
-    String chosenClientId() { return clientIdField.getText().trim(); }
     boolean isRememberSelected() { return rememberBox.isSelected(); }
 
     private void cancelAndClose() {
@@ -590,41 +508,36 @@ final class MicrosoftSignInDialog extends JDialog {
     static FriendlyError explainError(Throwable t) {
         String msg = t == null || t.getMessage() == null ? "" : t.getMessage();
         String lower = msg.toLowerCase(Locale.ROOT);
-        if (lower.contains("client id")) {
-            return new FriendlyError("Microsoft Client ID needed",
-                    "Enter a valid Microsoft App Client ID to connect to Microsoft's login page.",
-                    null, null, true);
-        }
         if (lower.contains("entitlement") || lower.contains("ownership")) {
             return new FriendlyError("Minecraft: Java Edition not found on this account",
                     "This Microsoft account does not own Minecraft: Java Edition. "
                             + "Click Try again and sign in with the Microsoft account you used to buy Minecraft.",
-                    "Open minecraft.net", "https://www.minecraft.net", false);
+                    "Open minecraft.net", "https://www.minecraft.net");
         }
         if (lower.contains("xbox profile")) {
             return new FriendlyError("Free Xbox profile required",
                     "Microsoft requires a free Xbox profile before signing into Minecraft. "
                             + "Sign in once on xbox.com, pick a gamertag, then click Try again.",
-                    "Open xbox.com", "https://www.xbox.com", false);
+                    "Open xbox.com", "https://www.xbox.com");
         }
         if (lower.contains("child account") || lower.contains("family organizer")) {
             return new FriendlyError("Family approval required",
                     "This Microsoft child account needs permission from a family organizer in Xbox Family Settings before launching Minecraft.",
-                    "Xbox Family Settings", "https://account.microsoft.com/family", false);
+                    "Xbox Family Settings", "https://account.microsoft.com/family");
         }
         if (lower.contains("expired") || lower.contains("cancelled")) {
             return new FriendlyError("Sign-in code expired or cancelled",
                     "No problem — click Try again to get a fresh one-time code and open Microsoft's login page.",
-                    null, null, false);
+                    null, null);
         }
         if (lower.contains("unknownhost") || lower.contains("connect") || lower.contains("timeout") || lower.contains("network")) {
             return new FriendlyError("Could not reach Microsoft",
                     "Please check your internet connection and click Try again.",
-                    null, null, false);
+                    null, null);
         }
         return new FriendlyError("Sign-in didn't finish",
                 msg.isEmpty() ? "Something interrupted Microsoft sign-in. Click Try again." : msg,
-                null, null, false);
+                null, null);
     }
 
     private static JLabel stepLabel(String text) {

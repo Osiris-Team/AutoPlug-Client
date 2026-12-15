@@ -61,6 +61,37 @@ public class LauncherCommands {
             case "add":
                 services.addArtifact(at(args, 2, "Profile id required"), Paths.get(at(args, 3, "JAR path required")), option(args, "--modrinth", null));
                 output.accept("Artifact added to profile collection."); break;
+            case "import": {
+                String remoteId = at(args, 2, "Shared profile ID or URL required");
+                boolean optInSync = args.contains("--sync");
+                SharedProfileClientService.ImportSummary summary = SharedProfileClientService.fetchAndImport(
+                        remoteId,
+                        services.getProfiles(),
+                        cmd -> com.osiris.autoplug.client.console.Commands.execute(cmd),
+                        optInSync
+                );
+                output.accept("Imported shared profile '" + summary.profile.name + "' (local id: " + summary.profile.id
+                        + ", source: " + summary.manifest.id + " rev " + summary.manifest.revision
+                        + ", sync: " + (optInSync ? "OPT_IN_SYNC" : "SNAPSHOT_ONCE")
+                        + ", entries: " + summary.entriesInstalled + " installed / " + summary.entriesFailed + " failed"
+                        + ", packs: " + summary.packsInstalled + ").");
+                break;
+            }
+            case "export": {
+                Profile local = services.getProfiles().get(at(args, 2, "Profile id required"));
+                output.accept(SharedProfileClientService.exportSafeManifestJson(local));
+                break;
+            }
+            case "sync-check": {
+                Profile local = services.getProfiles().get(at(args, 2, "Profile id required"));
+                SharedProfileClientService.RevisionStatus status = SharedProfileClientService.checkRevisionUpdate(
+                        local, com.osiris.autoplug.client.utils.GD.OFFICIAL_WEBSITE);
+                output.accept(status.updateAvailable
+                        ? "Update available for profile " + status.profileId + ": local rev " + status.localRevision
+                            + " -> remote rev " + status.remoteRevision + ". Run '.profiles import " + status.profileId + "' to review and apply."
+                        : "Profile " + status.profileId + " is up to date (rev " + status.localRevision + ").");
+                break;
+            }
             default: throw new IOException(help());
         }
     }
@@ -84,13 +115,17 @@ public class LauncherCommands {
                 else if (action.equals("add")) services.getServers().add(at(args, 3, "Name required"), at(args, 4, "Address required"));
                 else throw new IOException("Unknown server action"); break;
             case "worlds": worlds(args); break;
-            case "account":
-                if (at(args, 2, "Use offline <name> or microsoft <registered-client-id>").equals("offline")) services.useOfflineAccount(at(args, 3, "Offline name required"));
-                else if (args.get(2).equals("microsoft")) {
-                    LauncherActions.SettingsInfo settings = services.settings(); settings.microsoftClientId = at(args, 3, "Registered Microsoft application client ID required");
-                    settings.rememberAccount = args.contains("--remember"); services.saveSettings(settings); services.signInMicrosoft(output);
-                } else throw new IOException("Unknown account action");
+            case "account": {
+                String accountAction = at(args, 2, "Use microsoft [--remember] [--device-code], status or signout");
+                if (accountAction.equals("microsoft")) {
+                    LauncherActions.SettingsInfo settings = services.settings();
+                    settings.rememberAccount = args.contains("--remember"); services.saveSettings(settings);
+                    services.signInMicrosoft(output, args.contains("--device-code"));
+                } else if (accountAction.equals("status")) output.accept(services.settings().account);
+                else if (accountAction.equals("signout")) { services.signOut(); output.accept("Signed out."); }
+                else throw new IOException("Unknown account action. Use microsoft, status or signout.");
                 break;
+            }
             default: throw new IOException(help());
         }
     }
@@ -139,9 +174,9 @@ public class LauncherCommands {
         return world;
     }
     public String help() {
-        return ".profiles list/create/clone/delete/template/add; .check|.update mods|plugins --profile <id>; "
+        return ".profiles list/create/clone/delete/template/add/import/export/sync-check; .check|.update mods|plugins --profile <id>; "
                 + ".mc launch <profile> [--server host[:port]]; .mc servers list/import/add; "
-                + ".mc worlds list/create/launch/share/stop; .mc account offline|microsoft";
+                + ".mc worlds list/create/launch/share/stop; .mc account microsoft|status|signout";
     }
     private String normalizeType(String value) { return value.toUpperCase(Locale.ROOT).replace('-', '_'); }
     private String option(List<String> args, String option, String fallback) throws IOException {

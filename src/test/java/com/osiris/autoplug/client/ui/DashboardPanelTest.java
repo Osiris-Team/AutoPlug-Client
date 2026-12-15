@@ -519,13 +519,7 @@ class DashboardPanelTest {
         } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
     }
 
-    @Test void developerOfflineModeIsHiddenByDefaultAndPasswordBufferIsZeroed() throws Exception {
-        char[] wrong = "not-the-dev-password".toCharArray();
-        assertFalse(DashboardPanel.verifyDeveloperPassword(wrong));
-        for (char c : wrong) assertEquals('\0', c, "Password buffer must be wiped after verification");
-        assertFalse(DashboardPanel.verifyDeveloperPassword(null));
-        assertFalse(DashboardPanel.verifyDeveloperPassword(new char[0]));
-
+    @Test void offlineModeAndClientIdOverridesAreCompletelyAbsentFromSettings() throws Exception {
         AtomicReference<DashboardPanel> panel = new AtomicReference<>();
         SwingUtilities.invokeAndWait(() -> {
             FlatLightLaf.setup();
@@ -549,15 +543,16 @@ class DashboardPanelTest {
                 assertNotNull(findButton(deck, "SSH start"));
                 assertNotNull(findNamed(deck, "console-owner-macros"));
 
-                // Offline mode is completely absent from main account card and hidden until dev unlock
+                // Offline mode and client-ID overrides are completely absent from Settings (even under Advanced)
                 findButton(panel.get(), "Settings").doClick();
                 Container accountCard = findNamed(panel.get(), "settings-account");
                 assertNull(findButton(accountCard, "Use offline name"));
-                assertFalse(findNamed(panel.get(), "developer-offline-panel").isVisible());
-                assertFalse(findNamed(panel.get(), "developer-unlock").isVisible());
+                assertFalse(containsText(accountCard, "client ID"));
+                assertNull(findNamed(panel.get(), "developer-offline-panel"));
+                assertNull(findNamed(panel.get(), "developer-unlock"));
                 findButton(panel.get(), "Advanced").doClick();
-                assertTrue(findNamed(panel.get(), "developer-unlock").isVisible());
-                assertFalse(findNamed(panel.get(), "developer-offline-panel").isVisible());
+                assertNull(findNamed(panel.get(), "developer-unlock"));
+                assertNull(findNamed(panel.get(), "developer-offline-panel"));
             });
         } finally { SwingUtilities.invokeAndWait(() -> panel.get().close()); }
     }
@@ -877,10 +872,6 @@ class DashboardPanelTest {
         assertEquals("WXYZ1234", spoofed.userCode);
 
         // Beginner-friendly error translations
-        MicrosoftSignInDialog.FriendlyError noClientId = MicrosoftSignInDialog.explainError(
-                new IllegalArgumentException("Configure AutoPlug's registered Microsoft public application client ID first."));
-        assertTrue(noClientId.needsClientId);
-
         MicrosoftSignInDialog.FriendlyError noLicense = MicrosoftSignInDialog.explainError(
                 new java.io.IOException("This Microsoft account has no Minecraft Java Edition entitlement."));
         assertEquals("https://www.minecraft.net", noLicense.helpUrl);
@@ -895,7 +886,6 @@ class DashboardPanelTest {
 
         MicrosoftSignInDialog.FriendlyError expired = MicrosoftSignInDialog.explainError(
                 new java.io.IOException("Microsoft sign-in expired. Try again."));
-        assertFalse(expired.needsClientId);
         assertTrue(expired.title.toLowerCase(java.util.Locale.ROOT).contains("expired"));
     }
 

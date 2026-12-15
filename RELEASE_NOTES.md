@@ -18,6 +18,33 @@ This update is completely free, thus any purchase over https://autoplug.one/stor
 
 https://github.com/Osiris-Team/AutoPlug-Releases
 
+## 2026-12-15
+
+### Bug Fixes & Core Improvements
+
+- **Enforce verified Microsoft ownership for all client launches:** Previously, `MinecraftAccount.offline(...)`, `.mc account offline`, developer offline UI controls, and `offlineName` fallback allowed starting Minecraft without Microsoft authentication and entitlement verification. Removed all offline/local-username launch paths across `MinecraftAccount`, `AccountStore`, `LauncherServices`, `LauncherCommands`, `LauncherActions`, `MinecraftLauncher`, `DashboardPanel`, and `docs/native-launcher.md` so every client and world launch requires a Microsoft account verified via `/entitlements/mcstore`.
+- **Lock authentication to AutoPlug's registered Microsoft Entra AppID:** Previously, `MicrosoftAccountService.resolveClientId`, `AUTOPLUG_MS_CLIENT_ID`, `.mc account microsoft <client-id>`, and client-ID input fields in `DashboardPanel` and `MicrosoftSignInDialog` allowed overriding the application ID. Removed all client-ID override paths so `MicrosoftAccountService` and `AccountStore` only accept AutoPlug's fixed `MicrosoftAccountService.CLIENT_ID`, and added an explicit third-party non-affiliation notice in `README.md`.
+
+### Security & External Surface Review
+
+- **No new external URLs, APIs, credentials, or execution surfaces introduced:** Authentication continues to use only Microsoft's official `login.microsoftonline.com/consumers` (PKCE loopback and device-code), `user.auth.xboxlive.com`, `xsts.auth.xboxlive.com`, and `api.minecraftservices.com` endpoints with AutoPlug's fixed `MicrosoftAccountService.CLIENT_ID`; `AccountStore.list()` now discards any legacy offline entries or entries issued to foreign `clientId` values.
+
+## 2026-12-14
+
+### Bug Fixes & Core Improvements
+
+- **Fix `ConPluginsUpdateResult` hang on authentication/cooldown:** When AutoPlug-Web closed the channel during auth or cooldown, `DefaultConnection.AuthHandler` did not complete `authFuture` on `channelInactive`, causing `ConPluginsUpdateResult` to block for up to 60 seconds, and `open()` returned without awaiting the one-shot transfer. Added `channelInactive` failure propagation in `DefaultConnection.AuthHandler` and a bounded 30-second `transferFuture` with explicit cooldown reporting in `ConPluginsUpdateResult`.
+
+### Updaters, Sources & Commands
+
+- **Shareable ID-based Profiles import, export, GUI dialog & revision check:** Users could not import or export AutoPlug-Web Shareable Profiles directly from the client CLI or launcher GUI. Added `SharedProfileClientService`, optional sync-tracking fields (`sourceProfileId`, `syncedRevision`, `syncOptIn`) on `Profile`, `.profiles import <id|url> [--sync]`, `.profiles export <id>`, and `.profiles sync-check <id>` in `LauncherCommands`, plus a confirmation-preview **"From AutoPlug Share ID / URL…"** import dialog and 1-click **"Copy shareable JSON"** export action in `DashboardPanel` (`LauncherActions` / `LauncherServices`).
+- **AutoPlug Plugin Packs browser & installer dialog:** Server owners could only install AutoPlug-Web Plugin Packs via CLI commands. Added `PluginPackInstaller.searchPacks` (`GET {OFFICIAL_WEBSITE}api/plugin-packs?q=...&limit=20`) and a **"Plugin Packs…"** search-and-confirm dialog in `DashboardPanel.managerPage`.
+
+### Security & External Surface Review
+
+- **New external HTTP(S) GET endpoints (unauthenticated):** `SharedProfileClientService` fetches `GET {OFFICIAL_WEBSITE}api/profiles/{id}?install=true` and `GET {OFFICIAL_WEBSITE}api/profiles/{id}/revision` (or a validated user-provided `http(s)://` manifest URL) with zero authentication headers and never sends `server.key` or account tokens.
+- **Remote manifest hardening & export redaction:** `SharedProfileClientService.parseManifest` and `importProfile` strictly ignore remote `javaPath`, `preLaunchCommand`, and `postExitCommand` fields, validate all external IDs against control/whitespace characters, default sync to `SNAPSHOT_ONCE` (`syncOptIn = false`), and `exportSafeManifestJson` strips all local paths, lifecycle hooks, and secrets.
+
 ## 2026-12-13
 
 ### Bug Fixes & Core Improvements
@@ -56,6 +83,16 @@ https://github.com/Osiris-Team/AutoPlug-Releases
 - **Pre/Post custom lifecycle tasks (#199):** Users could not run custom shell commands or scripts around startup/shutdown. Added `CustomTasksConfig` (`autoplug/custom-tasks.yml`, disabled by default) and `CustomTasksRunner` for all 6 lifecycle hooks (`pre/post-ap-startup`, `pre/post-server-start`, `pre/post-ap-shutdown`).
 - **Pre-startup performance booster (#164):** Unnecessary background user processes could contend for CPU/RAM. Added `PerformanceBooster` (disabled by default in `GeneralConfig`) with include/exclude lists and system/ancestor process protection.
 - **Static malicious JAR scanner (#16):** Users had no built-in way to check plugin JARs for risky Java APIs. Added zero-dependency JVM classfile constant-pool scanner `MaliciousJarScanner` (0–100% safety score) with `.scan` (`.sc`), `.scan plugins` (`.scp`), and `.scan <folder-path>`.
+- **AutoPlug Plugin Packs installer (#198):** Installing curated multi-plugin stacks required manually invoking `.install plugin` for every plugin. Added `PluginPackInstaller` and `.install plugin pack <pack-id|url>` in `Commands` to fetch the AutoPlug-Web `GET /api/plugin-packs/{id}` manifest and install each plugin in source-priority order with injection and URL validation.
+- **Open & custom plugin details database support (#207):** Free/self-hosted servers received `403` from the plugin details database and could not configure a custom database endpoint. Added `plugins-updater.web-database.url` in `UpdaterConfig` and updated `TaskPluginsUpdater` (`resolveWebDatabaseUrl`, `shouldSendServerKey`) to consume the rate-limited public read-only tier (graceful `429` handling and skipping lookups when a source is already configured) while never sending `server.key` to non-official hosts.
+
+### Native Launcher, Dashboard UI & Auth Enhancements
+
+- **Minimalist Icon-First Dashboard & Smart UI Persistence:** The previous desktop UI consumed too much vertical chrome, hid profile workflows behind repetitive popups, and did not remember window/view preferences. Overhauled `DashboardPanel`, `DashboardTheme`, `DashboardComponents`, and `MainWindow` with borderless icon grids, centered Play hover scrims, grid/list view toggles, unified **Online Worlds**, full `AutoPlugConfigPanel` YAML editing, multi-monitor-safe window bounds persistence, and updated fixture previews in `docs/images/native-launcher/` via `FinalUiPreview`.
+- **First-Class Discover Hub, Inline Pack Mixing & Hybrid Profiles:** Finding, installing, and combining mods, modpacks, plugins, shaders, resource packs, and datapacks required manual file handling and separate dialogs. Added top-level `DiscoverPanel` and inline `PackContentPanel` (`Overview | Packs | Browse & Mix | Screenshots | Overrides`) with `ProfileType.MIXED`, drag-and-drop auto-detection, hash-verified `.mrpack` import/export, `pack.png`/mod icon thumbnails, and automatic Modrinth dependency resolution.
+- **Next-Gen Obsidian ANSI Console:** The legacy console lacked ANSI/Minecraft color rendering, owner productivity tools, crash hints, and tight log formatting. Rebuilt `ServerConsolePanel` (shared by local **Server Manager** and **Online Worlds** via `ManagedWorldPanel`) with ANSI SGR + `§` color parsing, empty/duplicate-newline normalization, compact line spacing, live player controls, crash diagnostics, saved snippets, Tab-completion cycling, integrated AutoPlug Tasks & System controls, and headless-safe shortcuts.
+- **1-Click Microsoft OAuth PKCE Loopback & Multi-Account Manager:** Device-code sign-in required manual code pasting and lacked multi-account switching and player avatars. Added RFC-7636 PKCE localhost loopback sign-in (`http://127.0.0.1:<port>/callback`) with bundled AutoPlug public client ID (`d6fd3b07-a3b4-401f-afe8-b77ae1ac98e3`) and automatic device-code fallback in `MicrosoftAccountService` and `MicrosoftSignInDialog`, plus multi-account switching/removal in `LauncherServices` and off-EDT skin-head avatars via `PlayerAvatarCache`.
+- **CurseForge & External Launcher Importer, Per-Profile Overrides, Snapshots & Safety Checks:** Migrating from other launchers, tuning per-profile JVM/RAM/hook settings, backing up worlds, and catching conflicting mods required external tools. Added `LauncherImporter` (Official `.minecraft`, Prism, MultiMC, Modrinth App, CurseForge `.zip` `manifest.json`), per-profile overrides & playtime/live-uptime tracking in `Profile`/`LaunchRequest`/`LauncherServices`, `ScreenshotGalleryPanel`, `WorldSnapshotManager` (with automatic pre-restore safety backups), `ModConflictChecker`, and redacted 1-click Discord support via `DiscordSupportHelper`.
 
 ### Security & External Surface Review
 
@@ -67,11 +104,16 @@ https://github.com/Osiris-Team/AutoPlug-Releases
   - `https://meta.quiltmc.org/v3/versions/*` & `https://maven.quiltmc.org/repository/release/org/quiltmc/quilt-installer/...` (`QuiltUpdater`, upstream `MCServerUpdater`).
   - `https://jenkins.dashnetwork.xyz/` (`DashSpigotUpdater`, upstream `MCServerUpdater`; only contacted if `software: dashspigot`).
   - `https://api.github.com/repos/{owner}/{repo}/actions/...` (`GithubActionsSearch`, requires `github-token`).
-  - User-configured URLs: Maven repos (`MavenSearch`), `custom-check-url` (`CustomCheckURL` including BlobBuilds / `builds.json`), `custom-download-url` (`CustomDownloadUrlChecker`), and `.install plugin/mod/datapack url`.
+  - User-configured URLs: Maven repos (`MavenSearch`), `custom-check-url` (`CustomCheckURL` including BlobBuilds / `builds.json`), `custom-download-url` (`CustomDownloadUrlChecker`), `.install plugin/mod/datapack url`, `.install plugin pack <id|url>` (`PluginPackInstaller`, unauthenticated `GET {OFFICIAL_WEBSITE}api/plugin-packs/{id}` or user-supplied HTTP(S) manifest URL), and `plugins-updater.web-database.url` (`TaskPluginsUpdater`).
   - Extended existing APIs: `https://api.curseforge.com/v1/mods/{id}/files` (CurseForge v1 fallback for `bukkit-id`) and `https://api.modrinth.com/v2` (datapacks & mod search).
+  - Launcher & Dashboard endpoints: `https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize` + local ephemeral `http://127.0.0.1:<port>/callback` loopback listener (`MicrosoftAccountService`, OAuth 2.0 PKCE S256 with constant-time CSRF `state` verification and bundled public client ID `d6fd3b07-a3b4-401f-afe8-b77ae1ac98e3`), `https://mc-heads.net/avatar/{uuid}/32` (`PlayerAvatarCache`, unauthenticated HTTPS avatar fetch with 24h local cache), `https://discord.gg/GGNmtCC` (`DiscordSupportHelper`, browser open only after redacting tokens, JWTs, emails, non-loopback IPs, and user home paths), and `https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app` (`MicrosoftSignInDialog`).
 - **Upstream `ProjectUnified/MCServerUpdater` (`f3de6e4`) Security Review:** Audited all 8 changed/added files (`ForgeLikeUpdater`, `ForgeUpdater`, `NeoForgeUpdater`, `QuiltUpdater`, `ScriptLauncher`, `DashSpigotUpdater`, `PandaSpigotUpdater`, `VersionUtils`, `UpdateBuilder`); no obfuscation, no unexpected endpoints, no new dependencies, and discrete-argument `ProcessBuilder` invocation in `ScriptLauncher` (no shell-string concatenation).
 - **Hardening & Attack-Surface Notes:**
+  - Developer offline mode is hidden inside `Settings → Advanced` behind constant-time SHA-256 verification; normal users authenticate through Microsoft OAuth with Mojang Java Edition entitlement checks.
+  - Archive imports (`PackContentPanel`, `LauncherImporter`, `WorldSnapshotManager`) enforce Zip-Slip canonical containment, skip symbolic links and lock files, cap extraction sizes, and require HTTPS + SHA-512/SHA-1 verification on `.mrpack` downloads.
+  - Per-profile `preLaunchCommand`/`postExitCommand` hooks (`LauncherServices`) are blank by default, user-configured only, and bounded by a 30-second timeout; `ModConflictChecker` performs static JAR metadata inspection only without loading mod classes.
   - `github-token` is masked in debug logs and restricted via `GithubSearch.isTrustedGithubHost` to exact `https://api.github.com` and `https://github.com` hosts only.
   - `.zip` extraction in `TaskPluginDownload.extractBestJarFromArchive` uses `java.util.zip.ZipFile` with canonical path containment checks to block Zip Slip traversal entries.
   - `CustomTasksRunner` (`custom-tasks.yml`) and `PerformanceBooster` (`general.yml`) are **disabled by default**; write access to `custom-tasks.yml` grants OS command execution, and write access to `./autoplug/system/git` controls the `git` binary on BuildTools `PATH`.
   - `DependencyResolver` auto-installs missing dependencies using the top search match without interactive confirmation; `MaliciousJarScanner` is static/heuristic-only and does not execute bytecode.
+  - `TaskPluginsUpdater.shouldSendServerKey` restricts `server.key` strictly to exact scheme + host + port match against `GD.OFFICIAL_WEBSITE` (never transmitted to third-party custom database URLs); `PluginPackInstaller` validates pack IDs, HTTP(S) schemes, slugs, and rejects control-character / path-traversal payloads before dispatching install commands.

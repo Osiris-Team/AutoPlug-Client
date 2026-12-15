@@ -66,7 +66,8 @@ class LegacyWorldLaunchTest {
         descriptor.addProperty("size", mappings.length);
         JsonObject metadata = new JsonObject(), downloads = new JsonObject(); downloads.add("client_mappings", descriptor); metadata.add("downloads", downloads);
         Path cache = temporary.resolve("verified cache"), game = temporary.resolve("original game");
-        LaunchRequest request = new LaunchRequest(game, "1.18.2", "VANILLA", null, MinecraftAccount.offline("Player"), null, 0, "Original folder");
+        MinecraftAccount account = new MinecraftAccount("Player", "00000000000000000000000000000001", "fixture-token", "", MicrosoftAccountService.CLIENT_ID, "0", java.time.Instant.now().plusSeconds(3600));
+        LaunchRequest request = new LaunchRequest(game, "1.18.2", "VANILLA", null, account, null, 0, "Original folder");
         LegacyWorldLaunch prepared;
         try { prepared = LegacyWorldLaunch.prepare(cache, metadata, request, ignored -> { }); }
         finally { server.stop(0); }
@@ -76,7 +77,7 @@ class LegacyWorldLaunchTest {
         assertTrue(prepared.argument().startsWith("-javaagent:"));
         assertEquals(prepared.agent, LegacyWorldLaunch.prepare(cache, metadata, request, ignored -> { }).agent);
         assertThrows(java.io.IOException.class, () -> LegacyWorldLaunch.prepare(cache, metadata,
-                new LaunchRequest(game, "1.18.2", "FABRIC", "test", MinecraftAccount.offline("Player"), null, 0, "Original folder"), ignored -> { }));
+                new LaunchRequest(game, "1.18.2", "FABRIC", "test", account, null, 0, "Original folder"), ignored -> { }));
         Files.write(cache.resolve("versions/1.18.2/client-mappings.txt"), new byte[]{0});
         assertThrows(java.io.IOException.class, () -> LegacyWorldLaunch.prepare(cache, metadata, request, ignored -> { }));
     }

@@ -34,11 +34,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Microsoft OAuth 2.0 authentication (PKCE localhost loopback primary + device-code fallback)
- * and the Xbox-to-Minecraft token exchange. No application ID is borrowed.
+ * and the Xbox-to-Minecraft token exchange, followed by a mandatory Minecraft: Java Edition
+ * entitlement (ownership) check. Only AutoPlug's own registered application ID is used; it cannot
+ * be overridden by settings, environment variables or command arguments.
  */
 public class MicrosoftAccountService {
-    /** Official registered AutoPlug public Microsoft Entra application client ID. */
-    public static final String DEFAULT_CLIENT_ID = "d6fd3b07-a3b4-401f-afe8-b77ae1ac98e3";
+    /** AutoPlug's own registered public Microsoft Entra application (client) ID. Not user-configurable. */
+    public static final String CLIENT_ID = "d6fd3b07-a3b4-401f-afe8-b77ae1ac98e3";
     private static final String AUTHORITY = "https://login.microsoftonline.com/consumers/oauth2/v2.0/";
     private static final String SCOPES = "XboxLive.signin offline_access";
     private static final MediaType JSON = MediaType.parse("application/json");
@@ -47,14 +49,6 @@ public class MicrosoftAccountService {
     private final Transport transport;
     public MicrosoftAccountService() { this(MicrosoftAccountService::execute); }
     MicrosoftAccountService(Transport transport) { this.transport = transport; }
-
-    /** Resolves an explicit client ID, falling back to AUTOPLUG_MS_CLIENT_ID env var and AutoPlug's bundled public ID. */
-    public static String resolveClientId(String configured) {
-        if (configured != null && !configured.trim().isEmpty()) return configured.trim();
-        String env = System.getenv("AUTOPLUG_MS_CLIENT_ID");
-        if (env != null && !env.trim().isEmpty()) return env.trim();
-        return DEFAULT_CLIENT_ID;
-    }
 
     public static final class LoopbackLogin implements AutoCloseable {
         public final String authorizationUrl;
@@ -106,7 +100,11 @@ public class MicrosoftAccountService {
         }
     }
 
-    public LoopbackLogin beginLoopbackLogin(String clientId) throws IOException {
+    /** Starts browser sign-in (PKCE + loopback redirect) with AutoPlug's registered application ID. */
+    public LoopbackLogin beginLoopbackLogin() throws IOException { return beginLoopbackLogin(CLIENT_ID); }
+
+    /** Package-private so tests can use a fixture ID against a fake transport. */
+    LoopbackLogin beginLoopbackLogin(String clientId) throws IOException {
         validateClientId(clientId);
         String codeVerifier = randomBase64Url(32);
         String codeChallenge = pkceS256(codeVerifier);
@@ -160,7 +158,11 @@ public class MicrosoftAccountService {
         }
     }
 
-    public DeviceLogin beginLogin(String clientId) throws IOException {
+    /** Starts device-code sign-in with AutoPlug's registered application ID. */
+    public DeviceLogin beginLogin() throws IOException { return beginLogin(CLIENT_ID); }
+
+    /** Package-private so tests can use a fixture ID against a fake transport. */
+    DeviceLogin beginLogin(String clientId) throws IOException {
         validateClientId(clientId);
         JsonObject response = post(AUTHORITY + "devicecode", new FormBody.Builder()
                 .add("client_id", clientId).add("scope", SCOPES).build(), false);
@@ -169,7 +171,7 @@ public class MicrosoftAccountService {
 
     private static void validateClientId(String clientId) {
         if (clientId == null || !clientId.matches("[A-Za-z0-9-]{8,128}"))
-            throw new IllegalArgumentException("Configure AutoPlug's registered Microsoft public application client ID first.");
+            throw new IllegalArgumentException("Invalid Microsoft application client ID.");
     }
 
     private static void handleLoopbackCallback(HttpExchange exchange, String expectedState, CompletableFuture<String> codeFuture) throws IOException {
@@ -285,7 +287,6 @@ public class MicrosoftAccountService {
     }
 
     public MinecraftAccount refresh(MinecraftAccount account) throws IOException {
-        if (account.offline) return account;
         if (account.refreshToken.isEmpty()) throw new IOException("Microsoft sign-in is required again.");
         JsonObject result = post(AUTHORITY + "token", new FormBody.Builder()
                 .add("client_id", account.clientId).add("scope", SCOPES)
@@ -327,7 +328,7 @@ public class MicrosoftAccountService {
             throw new IOException("This Microsoft account has no Minecraft Java Edition entitlement.");
         JsonObject profile = getAuthorized("https://api.minecraftservices.com/minecraft/profile", token);
         return new MinecraftAccount(profile.get("name").getAsString(), profile.get("id").getAsString(), token,
-                microsoft.has("refresh_token") ? microsoft.get("refresh_token").getAsString() : "", clientId, xuid, false,
+                microsoft.has("refresh_token") ? microsoft.get("refresh_token").getAsString() : "", clientId, xuid,
                 Instant.now().plusSeconds(minecraft.get("expires_in").getAsLong()));
     }
 

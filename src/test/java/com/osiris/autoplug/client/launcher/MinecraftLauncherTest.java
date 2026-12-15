@@ -50,12 +50,16 @@ class MinecraftLauncherTest {
         assertEquals(21, MinecraftLauncher.requiredJava(fixture("1.21.1")));
     }
 
+    private static MinecraftAccount fixtureAccount() {
+        return new MinecraftAccount("Player", "00000000000000000000000000000001", "fixture-token", "", MicrosoftAccountService.CLIENT_ID, "0", java.time.Instant.now().plusSeconds(3600));
+    }
+
     @Test void officialLoaderProfilesPreserveVanillaArgumentsAndOverrideMainClass() throws Exception {
         for (String loader : Arrays.asList("fabric-1.21.1", "quilt-1.20.1")) {
             String version = loader.contains("1.21.1") ? "1.21.1" : "1.20.1";
             JsonObject merged = MinecraftLauncher.merge(fixture(version), fixture(loader));
             assertEquals(fixture(loader).get("mainClass"), merged.get("mainClass"));
-            List<String> args = args(merged, new LaunchRequest(temporary.resolve("game with spaces"), version, "VANILLA", null, MinecraftAccount.offline("Player"), "localhost", 25570));
+            List<String> args = args(merged, new LaunchRequest(temporary.resolve("game with spaces"), version, "VANILLA", null, fixtureAccount(), "localhost", 25570));
             assertTrue(args.contains("--username"));
             assertEquals(1, Collections.frequency(args, "-cp"));
             assertTrue(args.contains(temporary.resolve("game with spaces").toString()));
@@ -65,11 +69,11 @@ class MinecraftLauncherTest {
     }
 
     @Test void directJoinUsesManifestQuickPlayAndLegacyServerFlags() throws Exception {
-        LaunchRequest old = new LaunchRequest(temporary, "1.16.5", "VANILLA", null, MinecraftAccount.offline("Player"), "example.test", 25570);
+        LaunchRequest old = new LaunchRequest(temporary, "1.16.5", "VANILLA", null, fixtureAccount(), "example.test", 25570);
         List<String> legacy = args(fixture("1.16.5"), old);
         assertEquals("example.test", legacy.get(legacy.indexOf("--server") + 1));
         assertEquals("25570", legacy.get(legacy.indexOf("--port") + 1));
-        LaunchRequest modern = new LaunchRequest(temporary, "1.21.1", "VANILLA", null, MinecraftAccount.offline("Player"), "::1", 25570);
+        LaunchRequest modern = new LaunchRequest(temporary, "1.21.1", "VANILLA", null, fixtureAccount(), "::1", 25570);
         List<String> quick = args(fixture("1.21.1"), modern);
         assertEquals("[::1]:25570", quick.get(quick.indexOf("--quickPlayMultiplayer") + 1));
         assertFalse(quick.contains("--demo"));
@@ -87,7 +91,7 @@ class MinecraftLauncherTest {
     @Test void localQuickPlayUsesSaveFolderAndRetainsOriginalGameDirectory() throws Exception {
         Path original = temporary.resolve(".minecraft");
         LaunchRequest request = new LaunchRequest(original, "1.21.1", "VANILLA", null,
-                MinecraftAccount.offline("Player"), null, 0, "My world folder");
+                fixtureAccount(), null, 0, "My world folder");
         List<String> args = args(fixture("1.21.1"), request);
         assertEquals("My world folder", args.get(args.indexOf("--quickPlaySingleplayer") + 1));
         assertEquals(original.toString(), args.get(args.indexOf("--gameDir") + 1));
@@ -99,7 +103,7 @@ class MinecraftLauncherTest {
 
     @Test void legacyLocalWorldKeepsExactVersionWithoutInventingDirectLaunchFlags() throws Exception {
         LaunchRequest request = new LaunchRequest(temporary, "1.16.5", "VANILLA", null,
-                MinecraftAccount.offline("Player"), null, 0, "Legacy world");
+                fixtureAccount(), null, 0, "Legacy world");
         List<String> args = args(fixture("1.16.5"), request);
         assertEquals("1.16.5", args.get(args.indexOf("--version") + 1));
         assertFalse(args.contains("--quickPlaySingleplayer"));
@@ -110,9 +114,9 @@ class MinecraftLauncherTest {
     @Test void localWorldRequestsRejectTraversalAndAmbiguousTargets() {
         for (String invalid : Arrays.asList("", ".", "..", "../world", "nested/world", "nested\\world", "C:world", "world\n"))
             assertThrows(IllegalArgumentException.class, () -> new LaunchRequest(temporary, "1.21.1", "VANILLA", null,
-                    MinecraftAccount.offline("Player"), null, 0, invalid));
+                    fixtureAccount(), null, 0, invalid));
         assertThrows(IllegalArgumentException.class, () -> new LaunchRequest(temporary, "1.21.1", "VANILLA", null,
-                MinecraftAccount.offline("Player"), "localhost", 25565, "World"));
+                fixtureAccount(), "localhost", 25565, "World"));
     }
 
     @Test void mavenCoordinatesAndCachePathsRejectTraversal() throws Exception {
@@ -153,7 +157,7 @@ class MinecraftLauncherTest {
         Path effective = MinecraftLauncher.clientJarForProfile(vanilla, metadata, temporary.resolve("cache"));
         assertEquals("neoforge-21.1.172.jar", effective.getFileName().toString());
         assertArrayEquals(Files.readAllBytes(vanilla), Files.readAllBytes(effective));
-        LaunchRequest request = new LaunchRequest(temporary.resolve("profile"), "1.21.1", "NEOFORGE", "21.1.172", MinecraftAccount.offline("Player"), null, 0);
+        LaunchRequest request = new LaunchRequest(temporary.resolve("profile"), "1.21.1", "NEOFORGE", "21.1.172", fixtureAccount(), null, 0);
         List<String> args = MinecraftLauncher.buildArguments(metadata, request, Collections.singletonList(effective), temporary.resolve("natives"), temporary.resolve("assets"), "17", null);
         assertTrue(args.contains("-DignoreList=client-extra," + effective.getFileName()));
     }
@@ -177,7 +181,7 @@ class MinecraftLauncherTest {
             @Override public Path resolve(int major, java.util.function.Consumer<String> log) { return java; }
         };
         MinecraftLauncher launcher = new MinecraftLauncher(temporary.resolve("cache"), runtime, base + "/manifest");
-        LaunchRequest request = new LaunchRequest(temporary.resolve("isolated profile"), "fixture", "VANILLA", null, MinecraftAccount.offline("OfflinePlayer"), null, 0);
+        LaunchRequest request = new LaunchRequest(temporary.resolve("isolated profile"), "fixture", "VANILLA", null, fixtureAccount(), null, 0);
         PreparedLaunch prepared;
         try { prepared = launcher.prepare(request, ignored -> { }); }
         finally { server.stop(0); }
