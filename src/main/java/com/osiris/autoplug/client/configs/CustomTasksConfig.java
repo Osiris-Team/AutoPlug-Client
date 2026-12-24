@@ -37,12 +37,7 @@ public class CustomTasksConfig extends MyYaml {
         load();
         String name = getFileNameWithoutExt();
         put(name).setComments(
-                "#######################################################################################################################\n" +
-                        "    ___       __       ___  __\n" +
-                        "   / _ |__ __/ /____  / _ \\/ /_ _____ _\n" +
-                        "  / __ / // / __/ _ \\/ ___/ / // / _ `/\n" +
-                        " /_/ |_\\_,_/\\__/\\___/_/  /_/\\_,_/\\_, /\n" +
-                        "                                /___/ Custom-Tasks-Config\n" +
+                autoPlugBanner("Custom-Tasks-Config") + "\n" +
                         "Define shell commands or script files (.sh / .bat / .cmd) to run at each AutoPlug lifecycle hook.\n" +
                         "Missing script files are skipped with a warning rather than aborting startup.\n" +
                         "#######################################################################################################################");

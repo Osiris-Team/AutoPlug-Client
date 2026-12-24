@@ -47,12 +47,7 @@ public class SSHConfig extends MyYaml {
         load();
         String name = getFileNameWithoutExt();
         put(name).setComments(
-                "#######################################################################################################################",
-                "    ___       __       ___  __",
-                "   / _ |__ __/ /____  / _ \\/ /_ _____ _",
-                "  / __ / // / __/ _ \\/ ___/ / // / _ `/",
-                " /_/ |_\\_,_/\\__/\\___/_/  /_/\\_,_/\\_, /",
-                "                                /___/ SSH-Config",
+                autoPlugBanner("SSH-Config"),
                 "Thank you for using AutoPlug!",
                 "You can find detailed installation instructions here: https://autoplug.one/installer",
                 "If there are any questions or you just want chat, join our Discord: https://discord.gg/GGNmtCC",

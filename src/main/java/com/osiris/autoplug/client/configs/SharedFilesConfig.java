@@ -41,12 +41,7 @@ public class SharedFilesConfig extends MyYaml {
         load();
         String name = getFileNameWithoutExt();
         put(name).setComments(
-                "#######################################################################################################################\n" +
-                        "    ___       __       ___  __\n" +
-                        "   / _ |__ __/ /____  / _ \\/ /_ _____ _\n" +
-                        "  / __ / // / __/ _ \\/ ___/ / // / _ `/\n" +
-                        " /_/ |_\\_,_/\\__/\\___/_/  /_/\\_,_/\\_, /\n" +
-                        "                                /___/ Shared-Files-Config\n" +
+                autoPlugBanner("Shared-Files-Config") + "\n" +
                         "Thank you for using AutoPlug!\n" +
                         "You can find detailed installation instructions here: https://autoplug.one/installer\n" +
                         "If there are any questions or you just want chat, join our Discord: https://discord.gg/GGNmtCC\n" +

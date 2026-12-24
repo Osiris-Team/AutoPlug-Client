@@ -8,6 +8,7 @@
 
 package com.osiris.autoplug.client.configs;
 
+import com.osiris.autoplug.client.utils.GD;
 import com.osiris.dyml.Yaml;
 import com.osiris.dyml.exceptions.DuplicateKeyException;
 import com.osiris.dyml.exceptions.IllegalListException;
@@ -22,6 +23,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Properties;
 import java.util.function.Consumer;
 
 public abstract class MyYaml extends Yaml {
@@ -162,6 +164,50 @@ public abstract class MyYaml extends Yaml {
             }
         }
         return super.save(overwrite);
+    }
+
+    /**
+     * Builds the shared AutoPlug ASCII banner header with the current JPM-injected version
+     * displayed next to the banner and right before {@code configName}.
+     */
+    protected static String autoPlugBanner(String configName) {
+        String version = resolveAutoPlugVersion();
+        String versionPart = (version != null && !version.isEmpty()) ? ("v" + version + " ") : "";
+        return "#######################################################################################################################\n" +
+                "    ___       __       ___  __\n" +
+                "   / _ |__ __/ /____  / _ \\/ /_ _____ _\n" +
+                "  / __ / // / __/ _ \\/ ___/ / // / _ `/\n" +
+                " /_/ |_\\_,_/\\__/\\___/_/  /_/\\_,_/\\_, /\n" +
+                "                                /___/ " + versionPart + configName;
+    }
+
+    static String resolveAutoPlugVersion() {
+        try (InputStream is = MyYaml.class.getClassLoader().getResourceAsStream("autoplug.properties")) {
+            if (is != null) {
+                Properties props = new Properties();
+                props.load(is);
+                String propVersion = props.getProperty("version");
+                if (propVersion != null && !propVersion.trim().isEmpty()) {
+                    String trimmed = propVersion.trim();
+                    return (trimmed.startsWith("v") || trimmed.startsWith("V")) ? trimmed.substring(1) : trimmed;
+                }
+            }
+        } catch (IOException e) {
+            AL.debug(MyYaml.class, "Failed to read autoplug.properties for config banner: " + e.getMessage());
+        }
+        String gdVersion = GD.VERSION;
+        if (gdVersion != null) {
+            String trimmed = gdVersion.trim();
+            if (!trimmed.isEmpty() && !trimmed.contains("ERROR RETRIEVING VERSION")) {
+                if (trimmed.startsWith("AutoPlug-Client ")) {
+                    trimmed = trimmed.substring("AutoPlug-Client ".length()).trim();
+                }
+                if (!trimmed.isEmpty()) {
+                    return (trimmed.startsWith("v") || trimmed.startsWith("V")) ? trimmed.substring(1) : trimmed;
+                }
+            }
+        }
+        return "";
     }
 
     /**

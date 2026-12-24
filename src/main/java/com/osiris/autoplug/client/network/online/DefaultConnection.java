@@ -71,18 +71,52 @@ public abstract class DefaultConnection implements AutoCloseable {
 
     public int initalReconnectDelay = 1000;
     public int additionalReconnectDelay = 30000;
+    public int maxReconnectDelay = 60000;
     public int currentReconnectDelay = initalReconnectDelay;
     protected int getNewReconnectDelay() {
         int delay = currentReconnectDelay;
-        currentReconnectDelay = currentReconnectDelay + additionalReconnectDelay; // For next time
+        currentReconnectDelay = Math.min(maxReconnectDelay, currentReconnectDelay + additionalReconnectDelay); // For next time
         return delay;
     }
 
     public volatile boolean isReconnectAllowed = true;
     public volatile boolean isReconnectAllowedWhenUserIsOffline = false;
+    protected long preReconnectGraceMs = 5000L;
 
-    protected synchronized void scheduleReconnect() {
-        if (reconnectThread != null) {
+    private void safeDebug(String msg) {
+        try {
+            if (com.osiris.jlib.logger.LogFileWriter.BUFFERED_WRITER == null) return;
+            AL.debug(this.getClass(), msg);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void safeWarn(String msg, Throwable cause) {
+        try {
+            if (com.osiris.jlib.logger.LogFileWriter.BUFFERED_WRITER == null) return;
+            if (cause != null) {
+                Exception ex = (cause instanceof Exception) ? (Exception) cause : new Exception(cause);
+                AL.warn(msg, ex);
+            } else {
+                AL.warn(msg);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public boolean isReconnectPending() {
+        Thread t = reconnectThread;
+        return t != null && t.isAlive();
+    }
+
+    protected synchronized void closeChannelOnly() {
+        if (channel != null && channel.isActive()) {
+            try { channel.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    public synchronized void scheduleReconnect() {
+        if (reconnectThread != null && reconnectThread != Thread.currentThread()) {
             try { reconnectThread.interrupt(); } catch (Exception ignored) {}
         }
 
@@ -96,36 +130,49 @@ public abstract class DefaultConnection implements AutoCloseable {
             try {
                 int delay = getNewReconnectDelay();
 
-                // Wait a least 2 seconds so that the user inactivity ping reaches the main con
+                // Wait so that the user inactivity ping reaches the main con
                 // and re-check before actually trying a reconnect to avoid wrong reconnects in this situation
-                AL.debug(this.getClass(), "Connection closed, might be a valid close. Waiting 5 seconds before attempting actual reconnect...");
-                Thread.sleep(5000);
+                safeDebug("Connection closed, might be a valid close. Waiting " + preReconnectGraceMs + "ms before attempting actual reconnect...");
+                if (preReconnectGraceMs > 0) Thread.sleep(preReconnectGraceMs);
+                if (isClosing.get() || !isReconnectAllowed) return;
                 if (!isReconnectAllowedWhenUserIsOffline){
                     if(conMain != null && !conMain.isUserActive.get()) return; // Dont try reconnect when the user is offline anyways
                 }
 
-                AL.warn(this.getClass().getSimpleName()+ " Connection problems! Reconnecting in " + delay / 1000 + " seconds...");
-                Thread.sleep(delay);
+                safeWarn(this.getClass().getSimpleName() + " Connection problems! Reconnecting in " + delay / 1000 + " seconds...", null);
+                if (delay > 0) Thread.sleep(delay);
+                if (isClosing.get() || !isReconnectAllowed) return;
 
                 if(conMain != null // same as isSecondary()
                         && !conMain.isConnected()){
-                    AL.debug(this.getClass(), "Reconnect attempt aborted," +
+                    safeDebug("Reconnect attempt aborted," +
                             " because main con is not connected. Assume reconnect will be handled by main con.");
                     return;
                 }
 
-                if (!open()) scheduleReconnect();
+                if (!open()) {
+                    isClosing.set(false);
+                    scheduleReconnect();
+                }
             } catch (InterruptedException e){
                 // Do nothing on interrupt since its planned
-                AL.debug(this.getClass(),"Interrupted reconnect thread.");
+                safeDebug("Interrupted reconnect thread.");
             }
             catch (Exception e) {
-                AL.warn("Reconnect error", e);
+                if (e instanceof InvalidKeyException) {
+                    safeWarn("Reconnect aborted due to invalid server key", e);
+                    return;
+                }
+                safeWarn("Reconnect error (will retry)", e);
+                if (!isClosing.get() && isReconnectAllowed) {
+                    scheduleReconnect();
+                }
             }
-        });
+        }, "AutoPlug-Reconnect-" + getClass().getSimpleName());
 
+        reconnectThread.setDaemon(true);
         reconnectThread.start();
-        close();
+        closeChannelOnly();
     }
 
     private synchronized int _open() throws Exception {
@@ -213,6 +260,7 @@ public abstract class DefaultConnection implements AutoCloseable {
                                 if (!isClosing.get()) {
                                     scheduleReconnect();
                                 }
+                                ctx.close();
                             }
                         });
                     }
@@ -249,7 +297,7 @@ public abstract class DefaultConnection implements AutoCloseable {
 
     @Override
     public synchronized void close() {
-        AL.debug(this.getClass(), "close()");
+        safeDebug("close()");
         isClosing.set(true);
         if (channel != null && channel.isActive()) {
             channel.close();

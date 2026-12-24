@@ -27,6 +27,7 @@ public class ConMain extends DefaultConnection {
     public boolean isDone = false; // So that the log isn't a mess because of the processes which start right after this.
     public AtomicBoolean isUserActive = new AtomicBoolean(false);
     public boolean isUserActiveOld = false;
+    private volatile long lastSecondaryRecoveryMs = 0L;
 
     public ConMain() {
         super((byte) 0);
@@ -70,18 +71,11 @@ public class ConMain extends DefaultConnection {
                 try {
                     if (active && !isUserActiveOld) {
                         AL.debug(ConMain.class, "Owner/Staff is online/active.");
-                        DefaultConnection.exec.submit(() -> {
-                            try {
-                                if (!CON_CONSOLE_RECEIVE.isConnected()) CON_CONSOLE_RECEIVE.open();
-                                if (!CON_CONSOLE_SEND.isConnected()) CON_CONSOLE_SEND.open();
-                                if (!CON_SYSTEM_CONSOLE_RECEIVE.isConnected()) CON_SYSTEM_CONSOLE_RECEIVE.open();
-                                if (!CON_SYSTEM_CONSOLE_SEND.isConnected()) CON_SYSTEM_CONSOLE_SEND.open();
-                                if (!CON_FILE_MANAGER.isConnected()) CON_FILE_MANAGER.open();
-                                if (!CON_PRIVATE_DETAILS.isConnected()) CON_PRIVATE_DETAILS.open();
-                            } catch (Exception e) {
-                                AL.warn(e);
-                            }
-                        });
+                        lastSecondaryRecoveryMs = System.currentTimeMillis();
+                        DefaultConnection.exec.submit(ConMain.this::ensureAllTempConsOpen);
+                    } else if (active && (System.currentTimeMillis() - lastSecondaryRecoveryMs) >= 15000L) {
+                        lastSecondaryRecoveryMs = System.currentTimeMillis();
+                        DefaultConnection.exec.submit(ConMain.this::recoverDisconnectedTempCons);
                     } else if (!active && isUserActiveOld) {
                         AL.debug(ConMain.class, "Owner/Staff is offline/inactive.");
                         closeTempCons();
@@ -129,6 +123,42 @@ public class ConMain extends DefaultConnection {
         isUserActive.set(false);
         super.close();
         try { if (CON_PUBLIC_DETAILS.isConnected()) CON_PUBLIC_DETAILS.close(); } catch (Exception ignored) {}
+    }
+
+    private void ensureAllTempConsOpen() {
+        openSecondarySafely(CON_CONSOLE_RECEIVE);
+        openSecondarySafely(CON_CONSOLE_SEND);
+        openSecondarySafely(CON_SYSTEM_CONSOLE_RECEIVE);
+        openSecondarySafely(CON_SYSTEM_CONSOLE_SEND);
+        openSecondarySafely(CON_FILE_MANAGER);
+        openSecondarySafely(CON_PRIVATE_DETAILS);
+    }
+
+    private void recoverDisconnectedTempCons() {
+        if (!isUserActive.get() || !isConnected()) return;
+        DefaultConnection[] cons = new DefaultConnection[]{
+                CON_CONSOLE_RECEIVE, CON_CONSOLE_SEND,
+                CON_SYSTEM_CONSOLE_RECEIVE, CON_SYSTEM_CONSOLE_SEND,
+                CON_FILE_MANAGER, CON_PRIVATE_DETAILS
+        };
+        for (DefaultConnection con : cons) {
+            if (!con.isConnected() && !con.isReconnectPending()) {
+                openSecondarySafely(con);
+            }
+        }
+    }
+
+    private void openSecondarySafely(DefaultConnection con) {
+        if (con.isConnected()) return;
+        try {
+            con.isClosing.set(false);
+            con.open();
+        } catch (Exception e) {
+            AL.warn("Failed opening " + con.getClass().getSimpleName() + ": " + e.getMessage());
+            if (!(e instanceof InvalidKeyException)) {
+                con.scheduleReconnect();
+            }
+        }
     }
 
     public void closeTempCons() {

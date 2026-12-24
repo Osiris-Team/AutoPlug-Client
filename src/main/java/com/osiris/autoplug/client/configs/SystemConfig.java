@@ -38,12 +38,7 @@ public class SystemConfig extends MyYaml {
         load();
         String name = getFileNameWithoutExt();
         put(name).setComments(
-                "#######################################################################################################################\n" +
-                        "    ___       __       ___  __\n" +
-                        "   / _ |__ __/ /____  / _ \\/ /_ _____ _\n" +
-                        "  / __ / // / __/ _ \\/ ___/ / // / _ `/\n" +
-                        " /_/ |_\\_,_/\\__/\\___/_/  /_/\\_,_/\\_, /\n" +
-                        "                                /___/ System-Config\n" +
+                autoPlugBanner("System-Config") + "\n" +
                         "DO NOT CHANGE ANYTHING IN HERE, UNLESS YOU KNOW WHAT YOU ARE DOING!\n" +
                         "\n" +
                         "#######################################################################################################################");
