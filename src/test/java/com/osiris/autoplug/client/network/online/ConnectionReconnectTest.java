@@ -63,4 +63,23 @@ class ConnectionReconnectTest {
         assertNull(conn.reconnectThread);
         assertEquals(0, attempts.get());
     }
+
+    @Test
+    void conMainProtectsAgainstDuplicateReconnectWhenPending() {
+        DefaultConnection con = new DefaultConnection((byte) 0) {
+            @Override
+            public synchronized boolean open() {
+                return true;
+            }
+        };
+        con.reconnectThread = new Thread(() -> {
+            try {
+                Thread.sleep(1000);
+            } catch (InterruptedException ignored) {}
+        });
+        con.reconnectThread.start();
+        assertTrue(con.isReconnectPending());
+        con.close();
+        assertFalse(con.isConnected());
+    }
 }

@@ -32,14 +32,18 @@ public final class WorldFixtureProcess {
             input.setDaemon(true); input.start();
             while (!server.isClosed()) {
                 try (Socket socket = server.accept()) {
-                    socket.setSoTimeout(2000);
+                    socket.setSoTimeout(500);
                     DataInputStream in = new DataInputStream(socket.getInputStream());
-                    int length = varint(in); byte[] handshake = new byte[length]; in.readFully(handshake);
+                    int length = varint(in);
+                    if (length < 0 || length > 4096) continue;
+                    byte[] handshake = new byte[length]; in.readFully(handshake);
                     in.readUnsignedByte(); in.readUnsignedByte();
                     byte[] json = "{\"version\":{\"name\":\"1.20.4\",\"protocol\":765},\"players\":{\"max\":20,\"online\":0},\"description\":{\"text\":\"Offline fixture\"}}".getBytes(StandardCharsets.UTF_8);
                     ByteArrayOutputStream packet = new ByteArrayOutputStream();
                     packet.write(0); varint(packet, json.length); packet.write(json);
                     OutputStream out = socket.getOutputStream(); varint(out, packet.size()); packet.writeTo(out); out.flush();
+                } catch (SocketTimeoutException | EOFException ignored) {
+                    // Drop incomplete/unrelated loopback probes without crashing the fixture server.
                 } catch (SocketException e) { if (!server.isClosed()) throw e; }
             }
         }

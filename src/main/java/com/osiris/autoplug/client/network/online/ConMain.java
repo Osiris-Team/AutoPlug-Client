@@ -53,7 +53,7 @@ public class ConMain extends DefaultConnection {
             isDone = true;
             AL.warn(e);
             if (e instanceof InvalidKeyException) return false;
-            scheduleReconnect();
+            if (!isReconnectPending()) scheduleReconnect();
             return false;
         }
 
