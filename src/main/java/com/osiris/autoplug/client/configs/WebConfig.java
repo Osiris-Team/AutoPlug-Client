@@ -20,6 +20,7 @@ public class WebConfig extends MyYaml {
     public YamlSection online_system_console;
 
     public YamlSection send_plugins_updater_results;
+    public YamlSection send_mods_updater_results;
     public YamlSection send_server_updater_results;
     public YamlSection send_self_updater_results;
 
@@ -43,7 +44,7 @@ public class WebConfig extends MyYaml {
                 autoPlugBanner("Web-Config"),
                 "Thank you for using AutoPlug!",
                 "You can find detailed installation instructions here: https://autoplug.one/installer",
-                "If there are any questions or you just want chat, join our Discord: https://discord.gg/GGNmtCC",
+                "If there are any questions or you just want to chat, join our Discord: https://discord.gg/GGNmtCC",
                 " ",
                 "#######################################################################################################################",
                 "Note: Changes to this file probably require you to enter '.con reload' to have affect.");
@@ -60,6 +61,9 @@ public class WebConfig extends MyYaml {
         send_plugins_updater_results = put(name, "updater-results", "send-plugins-updaters-results").setDefValues("true")
                 .setComments("Sends the plugins-updaters results to AutoPlug-Web.",
                         "By disabling this, you won't be able to see a summary of the updaters result online anymore.");
+        send_mods_updater_results = put(name, "updater-results", "send-mods-updaters-results").setDefValues("true")
+                .setComments("Sends the mods-updaters results to AutoPlug-Web.",
+                        "By disabling this, you won't be able to see a summary of the mods updater results online anymore.");
         send_server_updater_results = put(name, "updater-results", "send-server-updaters-results").setDefValues("true");
         send_self_updater_results = put(name, "updater-results", "send-self-updaters-results").setDefValues("true");
 

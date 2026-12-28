@@ -18,6 +18,31 @@ This update is completely free, thus any purchase over https://autoplug.one/stor
 
 https://github.com/Osiris-Team/AutoPlug-Releases
 
+## 2026-12-28
+
+### Bug Fixes & Core Improvements
+
+- **Eliminate secondary-connection stalls, EventLoop deadlocks & competing throttle reconnect storms (`DefaultConnection`, `ConMain`, `ConServerSoftware`, `ConSendPrivateDetails`, `ConSendPublicDetails`, `ConSystemConsoleSend`):** Sequential secondary connection setup, missing `TCP_NODELAY`, concurrent YAML config file-lock contention, blocking `cpu.getSystemCpuLoad(1000)` / `MineStat` probes on Netty's shared 2-thread `NioEventLoopGroup`, calling `synchronized scheduleReconnect()` directly on the EventLoop from `channelInactive` (deadlocking `_open()`), stale-channel reconnect triggers, unbounded throttle recursion, and duplicate unguarded `ConMain` pipeline handlers caused severe latency and connection drops. Enabled `TCP_NODELAY` and a 10-second connect timeout in `DefaultConnection`, serialized YAML config reads via `CONFIG_IO_LOCK`, moved `handlingThrottle`/`authSucceeded` tracking into `AuthHandler` before `ctx.close()`, capped throttle retries (`MAX_THROTTLE_RETRIES = 6`), interrupted pending reconnect threads on `close()`, guarded `channelInactive`/`exceptionCaught` by active channel identity and dispatched reconnects off the EventLoop onto `DefaultConnection.exec`, installed `ConMain`'s heartbeat decoder in `initConnectionPipeline` with clean session-state reset on reconnect and active-session guards in `openSecondarySafely`, made `staticChannel` volatile and cleared stale refs on close, and offloaded OSHI/MineStat polling off the EventLoop with task cancellation on close.
+- **Restore initial recent console tail streaming on connect (`ConAutoPlugConsoleSend`):** Opening the AutoPlug-Web console after the server had already been running showed no prior output until a brand-new line was logged because `ConAutoPlugConsoleSend.open()` no longer sent recent lines from the local log files. Added a bounded `RandomAccessFile` tail reader (`readTailLines`, up to 80 lines / 64 KB) in `ConAutoPlugConsoleSend.open()` to immediately stream recent output from `GD.FILE_OUT` (falling back to `GD.AP_LATEST_LOG`) before registering `onMessageEvent`.
+- **Rotate previous S-Console logs instead of deleting them (`ConSystemConsoleSend`):** Reconnecting `ConSystemConsoleSend` previously deleted `./autoplug/logs/system-latest.log`, preventing users from scrolling back into earlier S-Console sessions. Added `rotatePreviousSystemLog(...)` to archive non-empty previous logs as `system-YYYY-MM-DD_HH-mm-ss.log` (retaining the 15 newest archives) before starting a fresh `system-latest.log`.
+- **Add SSH-style opt-in `mcp.yml` config, `MCPManager` lifecycle & hardened local HTTP MCP server (`MCPConfig`, `MCPManager`, `AutoPlugMCPServer`, `Commands`, `AutoPlugConfigPanel`):** Previously the MCP server had no dedicated `./autoplug/mcp.yml` configuration, hot-reload watcher, or local HTTP transport suitable for running alongside AutoPlug-Client's interactive console. Added `MCPConfig` (`./autoplug/mcp.yml`, `enabled: false` by default) and `MCPManager` mirroring `SSHConfig`/`SSHManager` (startup hook in `Main`, shutdown hook in `SystemChecker`, hot-reload listener, `.mcp start|stop|restart|status|pause|resume|audit` commands, and Desktop GUI editor support) plus local Streamable HTTP JSON-RPC 2.0 transport in `AutoPlugMCPServer` bound to `127.0.0.1:35556/mcp` by default.
+
+### Security & External Surface Review
+
+- **Opt-in local MCP HTTP listener (`./autoplug/mcp.yml`, default `enabled: false`):** Disabled by default so no port is opened unless the operator sets `mcp.enabled: true` or runs `.mcp start`; binds loopback-only (`127.0.0.1:35556/mcp`) by default, enforces constant-time `Authorization: Bearer <token>` checks when `auth-token` is set, refuses non-loopback bindings fail-closed when `auth-token` is empty, rejects non-loopback browser `Origin` headers (`403 Forbidden`) to prevent DNS-rebinding, caps POST payloads at 256 KB, defaults to read-only commands (`allow-mutating-commands: false`) with sliding-window rate limiting (`max-commands-per-minute: 20`), and redacts `mcp.auth-token` and `ssh.password` in `UtilsConfig` debug dumps.
+
+## 2026-12-27
+
+### Updaters, Sources & Commands
+
+- **Mods-Check sync to AutoPlug-Web (`ConModsUpdateResult`):** Mod update check results stayed strictly local on the client because `TaskModsUpdater` had no web upload connection implemented. Added `web.yml` setting `updater-results.send-mods-updaters-results`, implemented `ConModsUpdateResult` (`conType = 9`) mirroring `ConPluginsUpdateResult` with Modrinth, CurseForge, Steam Workshop, GitHub, and Jenkins metadata, and enabled result reporting at the end of `TaskModsUpdater`.
+- **Automatic server software & mod-loader reporting (`ConServerSoftware`):** AutoPlug-Web could not see which server software, version, or mod loader a connected client was running without manual tag edits. Added `ConServerSoftware` (`conType = 10`) to detect Minecraft/SteamCMD/Node/Nginx software, version, and mod loader from local markers and configs and push a one-shot metadata frame after `ConMain` authentication and successful `TaskServerUpdater` runs.
+
+### Security & External Surface Review
+
+- **Existing AutoPlug-Web Netty TLS channel only (new message types `9` and `10`):** Both `ConModsUpdateResult` and `ConServerSoftware` reuse `DefaultConnection` over the authenticated TLS connection to the configured AutoPlug-Web host (`server-key` auth) and send no credentials to third-party endpoints.
+- **No new external URLs, third-party APIs, or shell execution surfaces introduced:** Software detection reads only local configuration files, directory markers, and the server JAR manifest (`version.json` / `patch.properties`) without executing external processes.
+
 ## 2026-12-15
 
 ### Bug Fixes & Core Improvements

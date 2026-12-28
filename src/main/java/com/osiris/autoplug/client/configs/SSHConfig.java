@@ -50,7 +50,7 @@ public class SSHConfig extends MyYaml {
                 autoPlugBanner("SSH-Config"),
                 "Thank you for using AutoPlug!",
                 "You can find detailed installation instructions here: https://autoplug.one/installer",
-                "If there are any questions or you just want chat, join our Discord: https://discord.gg/GGNmtCC",
+                "If there are any questions or you just want to chat, join our Discord: https://discord.gg/GGNmtCC",
                 " ",
                 "#######################################################################################################################",
                 "Uses apache sshd 2.13.0 internally, make sure it doesn't contain vulnerabilities before using here: https://mvnrepository.com/artifact/org.apache.sshd/sshd-core");

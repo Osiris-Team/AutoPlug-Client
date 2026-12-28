@@ -50,6 +50,7 @@ class ConfigBannerTest {
         new RestarterConfig();
         new SharedFilesConfig();
         new SSHConfig();
+        new MCPConfig();
         new PluginsConfig();
         new ModsConfig();
         new DatapacksConfig();
@@ -64,6 +65,7 @@ class ConfigBannerTest {
         assertBannerVersion("autoplug/restarter.yml", expectedVersion, "Restarter-Config");
         assertBannerVersion("autoplug/shared-files.yml", expectedVersion, "Shared-Files-Config");
         assertBannerVersion("autoplug/ssh.yml", expectedVersion, "SSH-Config");
+        assertBannerVersion("autoplug/mcp.yml", expectedVersion, "MCP-Config");
         assertBannerVersion("autoplug/plugins.yml", expectedVersion, "Plugins-Config");
         assertBannerVersion("autoplug/mods.yml", expectedVersion, "Mods-Config");
         assertBannerVersion("autoplug/datapacks.yml", expectedVersion, "Datapacks-Config");

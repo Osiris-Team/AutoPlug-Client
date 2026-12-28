@@ -19,7 +19,11 @@ public class ConAutoPlugConsoleReceive extends DefaultConnection {
 
     @Override
     public boolean open() throws Exception {
-        if (!new WebConfig().online_console.asBoolean()) return false;
+        boolean enabled;
+        synchronized (DefaultConnection.CONFIG_IO_LOCK) {
+            enabled = new WebConfig().online_console.asBoolean();
+        }
+        if (!enabled) return false;
         super.open();
         return true;
     }

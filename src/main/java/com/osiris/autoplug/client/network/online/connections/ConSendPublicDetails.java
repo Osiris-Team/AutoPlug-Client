@@ -16,10 +16,13 @@ import com.osiris.autoplug.client.utils.GD;
 import com.osiris.autoplug.client.utils.MineStat;
 import com.osiris.jlib.logger.AL;
 import io.netty.buffer.ByteBuf;
+import io.netty.channel.Channel;
 
 import java.io.FileInputStream;
 import java.util.Properties;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 
 /**
@@ -42,67 +45,74 @@ public class ConSendPublicDetails extends DefaultConnection {
 
     @Override
     public boolean open() throws Exception {
-        WebConfig webConfig = new WebConfig();
-        if (webConfig.send_public_details.asBoolean()) {
-            super.open();
-
-            host = webConfig.send_server_status_ip.asString();
-            if (webConfig.send_server_status_port.asString() == null) {
-                try { // Find port of server
+        boolean enabled;
+        String configuredHost;
+        String configuredPortStr;
+        synchronized (DefaultConnection.CONFIG_IO_LOCK) {
+            WebConfig webConfig = new WebConfig();
+            enabled = webConfig.send_public_details.asBoolean();
+            configuredHost = webConfig.send_server_status_ip.asString();
+            configuredPortStr = webConfig.send_server_status_port.asString();
+            if (enabled && configuredPortStr == null) {
+                try {
                     String portAsString = null;
-                    try {
+                    try (FileInputStream fis = new FileInputStream(GD.WORKING_DIR + "/server.properties")) {
                         Properties properties = new Properties();
-                        properties.load(new FileInputStream(GD.WORKING_DIR + "/server.properties"));
+                        properties.load(fis);
                         portAsString = properties.getProperty("server-port");
                     } catch (Exception ignored) {
                     }
-                    // TODO detect port for proxies and other servers.
-                    // For bungeecord the port is located inside config.yml.
-                    // Problem with that file is that is has yml features unsupported by Yaml at the moment.
-                    // Maybe make a more universal approach like getting the port after the server process was started.
-
                     if (portAsString != null) {
                         port = webConfig.send_server_status_port.setDefValues(portAsString).asInt();
                         webConfig.lockFile();
                         webConfig.save();
                         webConfig.unlockFile();
-                    } else
+                    } else {
                         throw new Exception("Failed to find the servers' port! Please set it manually inside the '/autoplug/web-config.yml'.");
+                    }
                 } catch (Exception e) {
                     AL.warn(e);
                 }
-            } else {
+            } else if (enabled) {
                 port = webConfig.send_server_status_port.asInt();
             }
+        }
+        if (enabled) {
+            super.open();
+            host = configuredHost;
 
-            // Schedule the repeating update loop via Netty's extremely efficient EventLoop
-            channel.eventLoop().scheduleAtFixedRate(() -> {
-                if (!isConnected()) return;
+            final Channel activeChannel = this.channel;
+            final AtomicBoolean probing = new AtomicBoolean(false);
+            // Offload blocking MineStat TCP probe off Netty's shared EventLoop so console/heartbeat never stall
+            ScheduledFuture<?> task = activeChannel.eventLoop().scheduleAtFixedRate(() -> {
+                if (!activeChannel.isActive()) return;
+                if (!probing.compareAndSet(false, true)) return;
+                DefaultConnection.exec.submit(() -> {
+                    try {
+                        if (!activeChannel.isActive()) return;
+                        MineStat stat = new MineStat(host, port);
+                        mineStat = stat;
+                        isRunning = Server.isRunning();
+                        String ver = stat.getVersion();
+                        version = (ver != null) ? ver.replaceAll("[a-zA-Z]", "").trim() : "-";
+                        currentPlayers = stat.getCurrentPlayers();
+                        maxPlayers = stat.getMaximumPlayers();
 
-                // MC server related info:
-                mineStat = new MineStat(host, port);
-                // mineStat.isServerUp(); // Before, but deprecated now to support
-                // mc proxies and other servers like steam game servers.
-                // This has one caveat since the server might be running, but we
-                // actually want to know if players can join it, since it might still be blocked
-                // by the firewall or another network issue.
-                isRunning = Server.isRunning();
-                version = mineStat.getVersion();
-                if (version != null)
-                    version = version.replaceAll("[a-zA-Z]", "").trim();
-                else
-                    version = "-";
-                currentPlayers = mineStat.getCurrentPlayers();
-                maxPlayers = mineStat.getMaximumPlayers();
-
-                ByteBuf dos = channel.alloc().buffer();
-                dos.writeBoolean(isRunning);
-                NettyUtils.writeUTF(dos, version);
-                dos.writeInt(currentPlayers);
-                dos.writeInt(maxPlayers);
-                channel.writeAndFlush(dos);
-
+                        if (!activeChannel.isActive()) return;
+                        ByteBuf dos = activeChannel.alloc().buffer();
+                        dos.writeBoolean(isRunning);
+                        NettyUtils.writeUTF(dos, version);
+                        dos.writeInt(currentPlayers);
+                        dos.writeInt(maxPlayers);
+                        activeChannel.writeAndFlush(dos);
+                    } catch (Exception e) {
+                        AL.debug(ConSendPublicDetails.class, "Public details tick failed: " + e.getMessage());
+                    } finally {
+                        probing.set(false);
+                    }
+                });
             }, 0, 5, TimeUnit.SECONDS);
+            activeChannel.closeFuture().addListener(f -> task.cancel(false));
 
             AL.debug(this.getClass(), "Connection '" + this.getClass().getSimpleName() + "' connected.");
             return true;

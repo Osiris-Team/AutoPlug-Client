@@ -30,7 +30,7 @@ public class ModsConfig extends MyYaml {
                 autoPlugBanner("Mods-Config") + "\n" +
                         "Thank you for using AutoPlug!\n" +
                         "You can find detailed installation instructions here: https://autoplug.one/installer\n" +
-                        "If there are any questions or you just want chat, join our Discord: https://discord.gg/GGNmtCC\n" +
+                        "If there are any questions or you just want to chat, join our Discord: https://discord.gg/GGNmtCC\n" +
                         "\n" +
                         "#######################################################################################################################\n" +
                         "This file contains detailed information about your installed mods. It is fetched from each mods config file (located inside their jars).\n" +

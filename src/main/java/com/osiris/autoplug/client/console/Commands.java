@@ -102,7 +102,6 @@ public final class Commands {
 
         if (first.equals(".")) {
             try {
-                SSHConfig sshConfig = new SSHConfig();
                 if (command.equals(".help") || command.equals(".h")) {
                     AL.info("");
                     AL.info(".help | Prints out this (Shortcut: .h)");
@@ -163,8 +162,50 @@ public final class Commands {
                     AL.info(".ssh stop | Stops the SSH-Server");
                     AL.info(".ssh start | Starts the SSH-Server");
                     AL.info(".ssh restart | Restarts the SSH-Server");
+                    AL.info(".mcp stop | Stops the MCP-Server");
+                    AL.info(".mcp start [--mutating] | Starts the MCP-Server (uses ./autoplug/mcp.yml)");
+                    AL.info(".mcp restart [--mutating] | Restarts the MCP-Server");
+                    AL.info(".mcp status|pause|resume|audit | Inspect & pause/resume the AI MCP bridge");
 
                     AL.info("");
+                    return true;
+                } else if (command.equals(".mcp") || command.startsWith(".mcp ")) {
+                    com.osiris.autoplug.client.mcp.AutoPlugClientMcpBridge bridge =
+                            com.osiris.autoplug.client.mcp.AutoPlugClientMcpBridge.getShared();
+                    String arg = command.equals(".mcp") ? "status" : command.substring(5).trim().toLowerCase();
+                    if (arg.equals("status")) {
+                        AL.info("MCP server running=" + com.osiris.autoplug.client.tasks.MCPManager.isRunning()
+                                + " | endpoint=" + com.osiris.autoplug.client.tasks.MCPManager.getEndpointSummary()
+                                + " | " + bridge.getStatus());
+                    } else if (arg.equals("pause")) {
+                        bridge.setPaused(true);
+                        AL.info("MCP bridge PAUSED: AI agent commands are halted.");
+                    } else if (arg.equals("resume")) {
+                        bridge.setPaused(false);
+                        AL.info("MCP bridge RESUMED: AI agent commands are re-enabled.");
+                    } else if (arg.equals("audit")) {
+                        java.util.List<com.osiris.autoplug.client.mcp.AutoPlugClientMcpBridge.AuditEvent> events =
+                                bridge.getRecentAuditEvents();
+                        if (events.isEmpty()) {
+                            AL.info("MCP audit log is empty.");
+                        } else {
+                            int limit = Math.min(10, events.size());
+                            for (int i = 0; i < limit; i++) {
+                                AL.info("  " + events.get(i).toString());
+                            }
+                        }
+                    } else if (arg.equals("start") || arg.equals("start --mutating")) {
+                        Boolean mutOverride = arg.endsWith("--mutating") ? Boolean.TRUE : null;
+                        com.osiris.autoplug.client.tasks.MCPManager.start(true, mutOverride);
+                    } else if (arg.equals("stop")) {
+                        com.osiris.autoplug.client.tasks.MCPManager.stop(true);
+                    } else if (arg.equals("restart") || arg.equals("restart --mutating")) {
+                        Boolean mutOverride = arg.endsWith("--mutating") ? Boolean.TRUE : null;
+                        com.osiris.autoplug.client.tasks.MCPManager.stop(true);
+                        com.osiris.autoplug.client.tasks.MCPManager.start(true, mutOverride);
+                    } else {
+                        AL.info("Usage: .mcp start [--mutating] | stop | restart [--mutating] | status | pause | resume | audit");
+                    }
                     return true;
                 } else if (command.equals(".start") || command.equals(".s")) {
                     Server.start();

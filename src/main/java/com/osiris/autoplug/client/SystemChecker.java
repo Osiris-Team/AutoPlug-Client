@@ -8,6 +8,7 @@
 
 package com.osiris.autoplug.client;
 
+import com.osiris.autoplug.client.tasks.MCPManager;
 import com.osiris.autoplug.client.tasks.SSHManager;
 import com.osiris.jlib.logger.AL;
 
@@ -87,6 +88,15 @@ public class SystemChecker {
                 System.out.println("Error during shutdown, related to stopping the SSH server!");
                 e.printStackTrace();
                 System.out.println("Error during shutdown, related to stopping the SSH server!");
+            }
+
+            try {
+                if (AL.isStarted)
+                    MCPManager.stop();
+            } catch (Exception e) {
+                System.out.println("Error during shutdown, related to stopping the MCP server!");
+                e.printStackTrace();
+                System.out.println("Error during shutdown, related to stopping the MCP server!");
             }
 
             try {

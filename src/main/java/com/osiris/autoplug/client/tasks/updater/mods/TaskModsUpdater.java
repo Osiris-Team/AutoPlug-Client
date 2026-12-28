@@ -11,7 +11,9 @@ package com.osiris.autoplug.client.tasks.updater.mods;
 import com.osiris.autoplug.client.Server;
 import com.osiris.autoplug.client.configs.ModsConfig;
 import com.osiris.autoplug.client.configs.UpdaterConfig;
+import com.osiris.autoplug.client.configs.WebConfig;
 import com.osiris.autoplug.client.managers.FileManager;
+import com.osiris.autoplug.client.network.online.connections.ConModsUpdateResult;
 import com.osiris.autoplug.client.tasks.updater.plugins.ResourceFinder;
 import com.osiris.autoplug.client.tasks.updater.search.SearchResult;
 import com.osiris.autoplug.client.utils.GD;
@@ -378,8 +380,10 @@ public class TaskModsUpdater extends BThread {
 
         modsConfig.save();
 
-        /* // TODO
-        if (new WebConfig().send_mods_updater_results.asBoolean()) {
+        if (targetModName == null
+                && com.osiris.autoplug.client.Main.CON != null
+                && com.osiris.autoplug.client.Main.CON.isConnected()
+                && new WebConfig().send_mods_updater_results.asBoolean()) {
             setStatus("Sending update check results to AutoPlug-Web...");
             try {
                 new ConModsUpdateResult(results, excludedMods)
@@ -388,7 +392,6 @@ public class TaskModsUpdater extends BThread {
                 addWarning(new BWarning(this, e));
             }
         }
-         */
 
         if (excludedMods.size() > 0) {
             includedSize += excludedMods.size();

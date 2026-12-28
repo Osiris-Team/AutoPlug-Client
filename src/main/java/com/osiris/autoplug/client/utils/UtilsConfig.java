@@ -25,6 +25,7 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -36,6 +37,8 @@ public class UtilsConfig {
     private final List<String> ymlServerKeys = new GeneralConfig().server_key.getKeys();
     private final List<String> ymlSteamLogin = new UpdaterConfig().server_steamcmd_login.getKeys();
     private final List<String> ymlGithubToken = new UpdaterConfig().github_token.getKeys();
+    private final List<String> ymlMcpAuthToken = Arrays.asList("mcp", "auth-token");
+    private final List<String> ymlSshPassword = Arrays.asList("ssh", "password");
 
     public UtilsConfig() throws NotLoadedException, YamlReaderException, YamlWriterException, IOException, IllegalKeyException, DuplicateKeyException, IllegalListException {
     }
@@ -82,7 +85,11 @@ public class UtilsConfig {
             for (YamlSection sec :
                     modules) {
                 if (sec.asString() != null &&
-                        (sec.getKeys().equals(ymlServerKeys) || sec.getKeys().equals(ymlSteamLogin) || sec.getKeys().equals(ymlGithubToken)))
+                        (sec.getKeys().equals(ymlServerKeys)
+                                || sec.getKeys().equals(ymlSteamLogin)
+                                || sec.getKeys().equals(ymlGithubToken)
+                                || sec.getKeys().equals(ymlMcpAuthToken)
+                                || sec.getKeys().equals(ymlSshPassword)))
                     AL.debug(this.getClass(), sec.getKeys().toString() + " VAL: NOT SHOWN DUE TO SECURITY RISK  DEF: " + utils.valuesListToStringList(sec.getDefValues()).toString());
                 else
                     AL.debug(this.getClass(), sec.getKeys().toString() + " VAL: " + utils.valuesListToStringList(sec.getValues()).toString() + " DEF: " + utils.valuesListToStringList(sec.getDefValues()).toString());

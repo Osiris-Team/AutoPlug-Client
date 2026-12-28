@@ -27,15 +27,50 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public abstract class DefaultConnection implements AutoCloseable {
     public static boolean DEBUG = false;
     public static ExecutorService exec = Executors.newCachedThreadPool();
+    /** Serializes YAML config load/save I/O across parallel secondary connection startups (prevents Windows file-lock collisions). */
+    public static final Object CONFIG_IO_LOCK = new Object();
 
     public static final String NO_KEY = "NO_KEY";
     public static final EventLoopGroup GROUP = new NioEventLoopGroup(2);
+    private static final int MAX_THROTTLE_RETRIES = 6;
 
     public final byte conType;
     public byte errorCode = 0;
-    public Channel channel;
+    public volatile Channel channel;
     public AtomicBoolean isClosing = new AtomicBoolean(false);
+    private final AtomicBoolean handlingThrottle = new AtomicBoolean(false);
     private boolean useSsl = false;
+
+    /** Protected hook so tests can supply connection coordinates without touching disk configs. */
+    protected static final class EndpointConfig {
+        public final String serverKey;
+        public final String ip;
+        public final int port;
+        public final boolean useSsl;
+
+        public EndpointConfig(String serverKey, String ip, int port, boolean useSsl) {
+            this.serverKey = serverKey;
+            this.ip = ip;
+            this.port = port;
+            this.useSsl = useSsl;
+        }
+    }
+
+    protected EndpointConfig loadEndpointConfig() throws Exception {
+        synchronized (CONFIG_IO_LOCK) {
+            String serverKey = new GeneralConfig().server_key.asString();
+            if (serverKey == null || serverKey.equals("INSERT_KEY_HERE") || serverKey.equals("null") || serverKey.equals(NO_KEY))
+                throw new InvalidKeyException("No valid key provided. Register your server at " + GD.OFFICIAL_WEBSITE);
+
+            serverKey = serverKey.trim();
+
+            SystemConfig systemConfig = new SystemConfig();
+            String ip = systemConfig.autoplug_web_ip.asString();
+            int port = systemConfig.autoplug_web_port.asInt();
+            boolean ssl = systemConfig.autoplug_web_ssl.asBoolean();
+            return new EndpointConfig(serverKey, ip, port, ssl);
+        }
+    }
 
     @Nullable public ConMain conMain = null;
     public boolean isSecondary(){
@@ -53,14 +88,14 @@ public abstract class DefaultConnection implements AutoCloseable {
     }
 
     public synchronized boolean open() throws Exception {
-        AL.debug(this.getClass(), "open()");
+        safeDebug("open()");
         try {
-            _open();
+            _open(0);
         } catch (Exception e) {
             if (errorCode == 2) {
-                AL.debug(this.getClass(), "Server reports duplicate key. Waiting 10s for old session to clear...");
+                safeDebug("Server reports duplicate key. Waiting 10s for old session to clear...");
                 Thread.sleep(10000);
-                _open();
+                _open(0);
             } else {
                 throw e;
             }
@@ -175,48 +210,52 @@ public abstract class DefaultConnection implements AutoCloseable {
         closeChannelOnly();
     }
 
-    private synchronized int _open() throws Exception {
-        isClosing.set(false);
+    private synchronized int _open(int throttleAttempt) throws Exception {
         errorCode = 0;
 
-        if (channel != null && channel.isActive()) {
-            try { channel.close().sync(); } catch (Exception ignored) {}
+        // Close any previous channel BEFORE clearing isClosing so its channelInactive can NEVER trigger
+        // a competing scheduleReconnect() or deadlock Netty's EventLoop waiting on synchronized(this).
+        Channel oldChannel = this.channel;
+        this.channel = null;
+        if (oldChannel != null && oldChannel.isActive()) {
+            isClosing.set(true);
+            try { oldChannel.close().sync(); } catch (Exception ignored) {}
         }
+        isClosing.set(false);
 
-        String serverKey = new GeneralConfig().server_key.asString();
-        if (serverKey == null || serverKey.equals("INSERT_KEY_HERE") || serverKey.equals("null") || serverKey.equals(NO_KEY))
-            throw new InvalidKeyException("No valid key provided. Register your server at " + GD.OFFICIAL_WEBSITE);
+        EndpointConfig cfg = loadEndpointConfig();
+        final String finalKey = cfg.serverKey;
+        final String finalIp = cfg.ip;
+        final int finalPort = cfg.port;
+        this.useSsl = cfg.useSsl;
 
-        serverKey = serverKey.trim();
-        final String finalKey = serverKey;
-
-        SystemConfig systemConfig = new SystemConfig();
-        String ip = systemConfig.autoplug_web_ip.asString();
-        int port = systemConfig.autoplug_web_port.asInt();
-        useSsl = systemConfig.autoplug_web_ssl.asBoolean();
-
-        AL.debug(this.getClass(), "[CON_TYPE: " + conType + "] Connecting to AutoPlug-Web (" + ip + ":" + port + ")...");
+        safeDebug("[CON_TYPE: " + conType + "] Connecting to AutoPlug-Web (" + finalIp + ":" + finalPort + ")...");
 
         CompletableFuture<Byte> authFuture = new CompletableFuture<>();
+        final AtomicBoolean authSucceeded = new AtomicBoolean(false);
 
         Object _this = this;
 
         Bootstrap b = new Bootstrap();
         b.group(GROUP)
                 .channel(NioSocketChannel.class)
+                .option(ChannelOption.TCP_NODELAY, true)
                 .option(ChannelOption.SO_KEEPALIVE, true)
+                .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 10000)
                 .handler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel ch) throws Exception {
+                        // Assign active channel before any network I/O begins so channelInactive sees exact identity
+                        DefaultConnection.this.channel = ch;
 
                         if (useSsl) {
                             SslContext sslCtx = SslContextBuilder.forClient()
                                     .trustManager(InsecureTrustManagerFactory.INSTANCE)
                                     .build();
-                            ch.pipeline().addLast(sslCtx.newHandler(ch.alloc(), ip, port));
+                            ch.pipeline().addLast(sslCtx.newHandler(ch.alloc(), finalIp, finalPort));
                         }
 
-                        ch.pipeline().addLast(new AuthHandler(finalKey, conType, authFuture));
+                        ch.pipeline().addLast(new AuthHandler(finalKey, conType, authFuture, handlingThrottle, authSucceeded));
 
                         initConnectionPipeline(ch);
 
@@ -246,8 +285,13 @@ public abstract class DefaultConnection implements AutoCloseable {
                                     throws Exception {
                                 if(DEBUG) AL.info("["+_this.getClass().getSimpleName()+"] channelInactive");
 
-                                if (!isClosing.get()) {
-                                    scheduleReconnect();
+                                // Only reconnect for the CURRENT active channel after auth succeeded;
+                                // NEVER call synchronized scheduleReconnect() directly on Netty's EventLoop thread!
+                                if (ctx.channel() == DefaultConnection.this.channel
+                                        && authSucceeded.get()
+                                        && !isClosing.get()
+                                        && !handlingThrottle.get()) {
+                                    DefaultConnection.exec.submit(DefaultConnection.this::scheduleReconnect);
                                 }
 
                                 super.channelInactive(ctx);
@@ -257,8 +301,11 @@ public abstract class DefaultConnection implements AutoCloseable {
                             public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
                                 if(DEBUG) AL.info("["+_this.getClass().getSimpleName()+"] exceptionCaught: " + cause);
 
-                                if (!isClosing.get()) {
-                                    scheduleReconnect();
+                                if (ctx.channel() == DefaultConnection.this.channel
+                                        && authSucceeded.get()
+                                        && !isClosing.get()
+                                        && !handlingThrottle.get()) {
+                                    DefaultConnection.exec.submit(DefaultConnection.this::scheduleReconnect);
                                 }
                                 ctx.close();
                             }
@@ -267,24 +314,40 @@ public abstract class DefaultConnection implements AutoCloseable {
                 });
 
         try {
-            channel = b.connect(ip, port).sync().channel();
+            handlingThrottle.set(false);
+            channel = b.connect(finalIp, finalPort).sync().channel();
             this.errorCode = authFuture.get(60, TimeUnit.SECONDS);
             currentReconnectDelay = initalReconnectDelay; // Reset reconnect delay on success connect
         } catch (Exception e) {
-            if (e.getMessage() != null && e.getMessage().contains("Throttled")) {
-                int punishment = Integer.parseInt(e.getMessage().split(":")[1].trim());
-                AL.debug(this.getClass(), "[CON_TYPE: " + conType + "] Throttled! Retrying in " + punishment / 1000 + "s.");
-                Thread.sleep(punishment + 250);
-                return _open();
+            if (e.getMessage() != null && e.getMessage().contains("Throttled") && throttleAttempt < MAX_THROTTLE_RETRIES) {
+                handlingThrottle.set(true);
+                int punishment = 2000;
+                try {
+                    String[] parts = e.getMessage().split(":");
+                    if (parts.length >= 2) {
+                        punishment = Math.max(250, Math.min(30000, Integer.parseInt(parts[parts.length - 1].trim())));
+                    }
+                } catch (NumberFormatException ignored) {}
+                safeDebug("[CON_TYPE: " + conType + "] Throttled! Retrying in " + punishment / 1000 + "s.");
+                Thread.sleep(punishment + 250L);
+                handlingThrottle.set(false);
+                return _open(throttleAttempt + 1);
+            }
+            // Clean up failed/half-open channel before bubbling up
+            Channel failedCh = this.channel;
+            if (failedCh != null && failedCh.isActive()) {
+                try { failedCh.close(); } catch (Exception ignored) {}
             }
             throw e;
+        } finally {
+            handlingThrottle.set(false);
         }
 
         return errorCode;
     }
 
     private void throwError() throws Exception {
-        if (errorCode == 0) AL.debug(this.getClass(), "[CON_TYPE: " + conType + "] Authenticated server successfully!");
+        if (errorCode == 0) safeDebug("[CON_TYPE: " + conType + "] Authenticated server successfully!");
         else if (errorCode == 1) throw new Exception("Authentication failed: No matching server key found!");
         else if (errorCode == 2) throw new Exception("Authentication failed: Another client with this key is already connected!");
         else if (errorCode == 3) throw new Exception("Authentication failed: Main-Con must be established first!");
@@ -299,6 +362,10 @@ public abstract class DefaultConnection implements AutoCloseable {
     public synchronized void close() {
         safeDebug("close()");
         isClosing.set(true);
+        Thread rt = reconnectThread;
+        if (rt != null && rt != Thread.currentThread()) {
+            try { rt.interrupt(); } catch (Exception ignored) {}
+        }
         if (channel != null && channel.isActive()) {
             channel.close();
         }
@@ -335,12 +402,26 @@ public abstract class DefaultConnection implements AutoCloseable {
         private final String key;
         private final byte type;
         private final CompletableFuture<Byte> future;
+        private final AtomicBoolean handlingThrottle;
+        private final AtomicBoolean authSucceeded;
         private boolean sentKey = false;
 
         public AuthHandler(String key, byte type, CompletableFuture<Byte> future) {
+            this(key, type, future, null, null);
+        }
+
+        public AuthHandler(String key, byte type, CompletableFuture<Byte> future, @Nullable AtomicBoolean handlingThrottle) {
+            this(key, type, future, handlingThrottle, null);
+        }
+
+        public AuthHandler(String key, byte type, CompletableFuture<Byte> future,
+                           @Nullable AtomicBoolean handlingThrottle,
+                           @Nullable AtomicBoolean authSucceeded) {
             this.key = key;
             this.type = type;
             this.future = future;
+            this.handlingThrottle = handlingThrottle;
+            this.authSucceeded = authSucceeded;
         }
 
         @Override
@@ -351,6 +432,8 @@ public abstract class DefaultConnection implements AutoCloseable {
 
                 int punishment = in.readInt();
                 if (punishment > 0) {
+                    // Mark throttled BEFORE ctx.close() so channelInactive on the same EventLoop never spawns a competing reconnect
+                    if (handlingThrottle != null) handlingThrottle.set(true);
                     future.completeExceptionally(new Exception("Throttled:" + punishment));
                     ctx.close();
                     return;
@@ -366,6 +449,9 @@ public abstract class DefaultConnection implements AutoCloseable {
                 if (in.readableBytes() < 1) return;
 
                 byte error = in.readByte();
+                if (error == 0 && authSucceeded != null) {
+                    authSucceeded.set(true);
+                }
                 ctx.pipeline().remove(this);
                 future.complete(error);
             }

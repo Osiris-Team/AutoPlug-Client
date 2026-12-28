@@ -28,6 +28,7 @@ import com.osiris.autoplug.client.configs.LoggerConfig;
 import com.osiris.autoplug.client.configs.ModsConfig;
 import com.osiris.autoplug.client.configs.PluginsConfig;
 import com.osiris.autoplug.client.configs.RestarterConfig;
+import com.osiris.autoplug.client.configs.MCPConfig;
 import com.osiris.autoplug.client.configs.SSHConfig;
 import com.osiris.autoplug.client.configs.SharedFilesConfig;
 import com.osiris.autoplug.client.configs.UpdaterConfig;
@@ -37,6 +38,7 @@ import com.osiris.autoplug.client.console.ThreadUserInput;
 import com.osiris.autoplug.client.managers.SyncFilesManager;
 import com.osiris.autoplug.client.network.local.ConPluginCommandReceive;
 import com.osiris.autoplug.client.network.online.ConMain;
+import com.osiris.autoplug.client.tasks.MCPManager;
 import com.osiris.autoplug.client.tasks.SSHManager;
 import com.osiris.autoplug.client.ui.MainWindow;
 import com.osiris.autoplug.client.profiles.LauncherEntry;
@@ -276,6 +278,10 @@ public class Main {
             utilsConfig.checkForDeprecatedSections(sshConfig);
             allModules.addAll(sshConfig.getAllInEdit());
 
+            MCPConfig mcpConfig = new MCPConfig();
+            utilsConfig.checkForDeprecatedSections(mcpConfig);
+            allModules.addAll(mcpConfig.getAllInEdit());
+
             PluginsConfig pluginsConfig = new PluginsConfig();
             ModsConfig modsConfig = new ModsConfig();
             new com.osiris.autoplug.client.configs.CustomTasksConfig();
@@ -328,6 +334,7 @@ public class Main {
             }
             
             SSHManager.start(false);
+            MCPManager.start(false);
 
             CON = new ConMain();
             CON.open();

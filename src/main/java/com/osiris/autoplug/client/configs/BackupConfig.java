@@ -77,7 +77,7 @@ public class BackupConfig extends MyYaml {
                 autoPlugBanner("Backup-Config") + "\n" +
                         "Thank you for using AutoPlug!\n" +
                         "You can find detailed installation instructions here: https://autoplug.one/installer\n" +
-                        "If there are any questions or you just want chat, join our Discord: https://discord.gg/GGNmtCC\n" +
+                        "If there are any questions or you just want to chat, join our Discord: https://discord.gg/GGNmtCC\n" +
                         "\n" +
                         "#######################################################################################################################");
 

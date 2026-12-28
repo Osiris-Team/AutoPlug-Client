@@ -52,7 +52,10 @@ public class ConFileManager extends DefaultConnection {
 
     @Override
     public boolean open() throws Exception {
-        boolean enabled = new WebConfig().file_manager.asBoolean();
+        boolean enabled;
+        synchronized (DefaultConnection.CONFIG_IO_LOCK) {
+            enabled = new WebConfig().file_manager.asBoolean();
+        }
         if(DEBUG) AL.info("[FM CLIENT] open() called; enabled=" + enabled);
 
         if (!enabled) {

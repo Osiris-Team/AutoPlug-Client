@@ -4,6 +4,7 @@ import com.osiris.autoplug.client.network.online.connections.*;
 import com.osiris.jlib.logger.AL;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.socket.SocketChannel;
 import io.netty.handler.codec.ReplayingDecoder;
 import io.netty.handler.timeout.IdleStateEvent;
 import io.netty.handler.timeout.IdleStateHandler;
@@ -42,23 +43,10 @@ public class ConMain extends DefaultConnection {
     }
 
     @Override
-    public boolean open() {
-        try {
-            AL.info("Authenticating server...");
-            super.open();
-            AL.info("Authentication success!");
-            CON_PUBLIC_DETAILS.open();
-            isDone = true;
-        } catch (Exception e) {
-            isDone = true;
-            AL.warn(e);
-            if (e instanceof InvalidKeyException) return false;
-            if (!isReconnectPending()) scheduleReconnect();
-            return false;
-        }
-
-        channel.pipeline().addLast(new IdleStateHandler(30, 0, 0, TimeUnit.SECONDS));
-        channel.pipeline().addLast(new ReplayingDecoder<Void>() {
+    protected void initConnectionPipeline(SocketChannel ch) {
+        // Install heartbeat decoder BEFORE AuthHandler completes so early server pings are never dropped
+        ch.pipeline().addLast(new IdleStateHandler(30, 0, 0, TimeUnit.SECONDS));
+        ch.pipeline().addLast(new ReplayingDecoder<Void>() {
             @Override
             protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) {
                 boolean active = in.readBoolean();
@@ -91,24 +79,34 @@ public class ConMain extends DefaultConnection {
             public void userEventTriggered(ChannelHandlerContext ctx, Object evt) throws Exception {
                 if (evt instanceof IdleStateEvent) {
                     AL.warn("Server connection timed out (no ping received). Assuming connection is dead.");
-                    // Closing the context will automatically trigger channelInactive() below and schedule a reconnect
+                    // Closing the context triggers DefaultConnection's guarded tail channelInactive() -> reconnect
                     ctx.close();
                 } else {
                     super.userEventTriggered(ctx, evt);
                 }
             }
-
-            @Override
-            public void channelInactive(ChannelHandlerContext ctx) {
-                if (!isClosing.get()) scheduleReconnect();
-            }
-
-            @Override
-            public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-                if (!isClosing.get()) scheduleReconnect();
-            }
         });
+    }
 
+    @Override
+    public boolean open() {
+        try {
+            // Reset active-session state on every fresh/reconnected ConMain open so first active=true ping wakes sub-cons immediately
+            isUserActiveOld = false;
+            isUserActive.set(false);
+            AL.info("Authenticating server...");
+            super.open();
+            AL.info("Authentication success!");
+            CON_PUBLIC_DETAILS.open();
+            ConServerSoftware.sendAsyncQuietly();
+            isDone = true;
+        } catch (Exception e) {
+            isDone = true;
+            AL.warn(e);
+            if (e instanceof InvalidKeyException) return false;
+            if (!isReconnectPending()) scheduleReconnect();
+            return false;
+        }
         return true;
     }
 
@@ -126,12 +124,14 @@ public class ConMain extends DefaultConnection {
     }
 
     private void ensureAllTempConsOpen() {
-        openSecondarySafely(CON_CONSOLE_RECEIVE);
-        openSecondarySafely(CON_CONSOLE_SEND);
-        openSecondarySafely(CON_SYSTEM_CONSOLE_RECEIVE);
-        openSecondarySafely(CON_SYSTEM_CONSOLE_SEND);
-        openSecondarySafely(CON_FILE_MANAGER);
-        openSecondarySafely(CON_PRIVATE_DETAILS);
+        DefaultConnection[] cons = new DefaultConnection[]{
+                CON_CONSOLE_RECEIVE, CON_CONSOLE_SEND,
+                CON_SYSTEM_CONSOLE_RECEIVE, CON_SYSTEM_CONSOLE_SEND,
+                CON_FILE_MANAGER, CON_PRIVATE_DETAILS
+        };
+        for (DefaultConnection con : cons) {
+            DefaultConnection.exec.submit(() -> openSecondarySafely(con));
+        }
     }
 
     private void recoverDisconnectedTempCons() {
@@ -143,19 +143,24 @@ public class ConMain extends DefaultConnection {
         };
         for (DefaultConnection con : cons) {
             if (!con.isConnected() && !con.isReconnectPending()) {
-                openSecondarySafely(con);
+                DefaultConnection.exec.submit(() -> openSecondarySafely(con));
             }
         }
     }
 
     private void openSecondarySafely(DefaultConnection con) {
+        if (!isUserActive.get() || !isConnected() || isClosing.get()) return;
         if (con.isConnected()) return;
         try {
             con.isClosing.set(false);
             con.open();
+            // Guard against fast user-inactive transition while secondary handshake was in flight
+            if (!isUserActive.get() || !isConnected() || isClosing.get()) {
+                con.close();
+            }
         } catch (Exception e) {
             AL.warn("Failed opening " + con.getClass().getSimpleName() + ": " + e.getMessage());
-            if (!(e instanceof InvalidKeyException)) {
+            if (!(e instanceof InvalidKeyException) && isUserActive.get() && isConnected() && !isClosing.get()) {
                 con.scheduleReconnect();
             }
         }

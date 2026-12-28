@@ -24,7 +24,7 @@ import java.util.function.Consumer;
 final class AutoPlugConfigPanel extends JPanel implements AutoCloseable {
     private static final String[] CONFIG_FILES = {
             "general.yml", "updater.yml", "backup.yml", "restarter.yml",
-            "web.yml", "ssh.yml", "shared-files.yml", "logger.yml",
+            "web.yml", "ssh.yml", "mcp.yml", "shared-files.yml", "logger.yml",
             "plugins.yml", "mods.yml", "system.yml"
     };
 
@@ -33,6 +33,7 @@ final class AutoPlugConfigPanel extends JPanel implements AutoCloseable {
         KNOWN_CHOICES.put("theme", new String[]{"light", "dark", "darcula"});
         KNOWN_CHOICES.put("target-software", new String[]{"MINECRAFT_SERVER", "MINECRAFT_CLIENT", "MINDUSTRY_SERVER", "MINDUSTRY_CLIENT", "OTHER"});
         KNOWN_CHOICES.put("profile", new String[]{"NOTIFY", "MANUAL", "AUTOMATIC"});
+        KNOWN_CHOICES.put("transport", new String[]{"http", "stdio"});
     }
 
     private final File configDir;
@@ -148,6 +149,7 @@ final class AutoPlugConfigPanel extends JPanel implements AutoCloseable {
                     case "restarter.yml": return new RestarterConfig();
                     case "web.yml": return new WebConfig();
                     case "ssh.yml": return new SSHConfig();
+                    case "mcp.yml": return new MCPConfig();
                     case "shared-files.yml": return new SharedFilesConfig();
                     case "logger.yml": return new LoggerConfig();
                     case "plugins.yml": return new PluginsConfig();

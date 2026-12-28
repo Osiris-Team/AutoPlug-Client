@@ -21,7 +21,11 @@ public class ConSystemConsoleReceive extends DefaultConnection {
 
     @Override
     public boolean open() throws Exception {
-        if (!new WebConfig().online_system_console.asBoolean()) {
+        boolean enabled;
+        synchronized (DefaultConnection.CONFIG_IO_LOCK) {
+            enabled = new WebConfig().online_system_console.asBoolean();
+        }
+        if (!enabled) {
             AL.debug(this.getClass(), "Connection '" + this.getClass().getSimpleName() + "' not connected, because not enabled in the web-config.");
             return false;
         }

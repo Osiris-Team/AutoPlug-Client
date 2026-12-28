@@ -12,6 +12,7 @@ import com.osiris.autoplug.client.Server;
 import com.osiris.autoplug.client.configs.GeneralConfig;
 import com.osiris.autoplug.client.configs.UpdaterConfig;
 import com.osiris.autoplug.client.managers.FileManager;
+import com.osiris.autoplug.client.network.online.connections.ConServerSoftware;
 import com.osiris.autoplug.client.tasks.updater.TaskDownload;
 import com.osiris.autoplug.client.tasks.updater.search.GithubSearch;
 import com.osiris.autoplug.client.tasks.updater.search.JenkinsSearch;
@@ -85,6 +86,9 @@ public class TaskServerUpdater extends BThread {
                 doSteamUpdaterLogic();
             else
                 doMCServerUpdaterLogic();
+        }
+        if (isSuccess()) {
+            ConServerSoftware.sendAsyncQuietly();
         }
         finish();
     }
