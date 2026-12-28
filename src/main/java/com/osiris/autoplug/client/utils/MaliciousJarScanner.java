@@ -24,9 +24,9 @@ import java.util.zip.ZipFile;
 public class MaliciousJarScanner {
 
     public enum Severity {
-        CRITICAL(35),
-        HIGH(20),
-        MEDIUM(10);
+        CRITICAL(45),
+        HIGH(10),
+        MEDIUM(5);
 
         public final int penalty;
 
@@ -135,6 +135,23 @@ public class MaliciousJarScanner {
             record(findings, "NATIVE_CODE", Severity.CRITICAL,
                     "Loads native system libraries via System.loadLibrary()", className);
         }
+        if (symbols.contains("javax/naming/InitialContext") || containsSubstring(symbols, "${jndi:")) {
+            record(findings, "JNDI_LOOKUP", Severity.CRITICAL,
+                    "References JNDI lookup / Log4Shell-style injection pattern", className);
+        }
+        if (containsSubstring(symbols, "dl.mcas.gg") || containsSubstring(symbols, "skyrage.de")
+                || containsSubstring(symbols, "files.skyrage.de") || containsSubstring(symbols, "stage0.jar")
+                || containsSubstring(symbols, "85.217.144.130") || containsSubstring(symbols, "107.189.3.101")
+                || containsSubstring(symbols, "libwebgl64.jar")) {
+            record(findings, "FRACTUREISER_IOC", Severity.CRITICAL,
+                    "Contains known Minecraft supply-chain malware IoC (fractureiser/skyrage)", className);
+        }
+        if (containsSubstring(symbols, "discord.com/api/webhooks")
+                && (containsSubstring(symbols, ".ssh") || containsSubstring(symbols, "general.yml")
+                || containsSubstring(symbols, "launcher_accounts.json"))) {
+            record(findings, "CREDENTIAL_EXFIL", Severity.CRITICAL,
+                    "Combines Discord webhook URL with credential/key file access", className);
+        }
         if (symbols.contains("javax/crypto/Cipher")) {
             record(findings, "CRYPTO_API", Severity.HIGH,
                     "Uses javax.crypto.Cipher (could encrypt files/payloads)", className);
@@ -156,6 +173,16 @@ public class MaliciousJarScanner {
             record(findings, "ENV_ACCESS", Severity.MEDIUM,
                     "Reads system environment variables via System.getenv()", className);
         }
+    }
+
+    private static boolean containsSubstring(Set<String> symbols, String needle) {
+        String lowerNeedle = needle.toLowerCase(Locale.ROOT);
+        for (String s : symbols) {
+            if (s != null && s.toLowerCase(Locale.ROOT).contains(lowerNeedle)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void record(Map<String, Finding> findings, String ruleId, Severity severity, String desc, String className) {

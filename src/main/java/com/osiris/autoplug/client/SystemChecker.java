@@ -100,6 +100,12 @@ public class SystemChecker {
             }
 
             try {
+                com.osiris.autoplug.client.safety.FileIntegrityMonitor.stop();
+                com.osiris.autoplug.client.safety.ServerWatchdog.stop();
+            } catch (Exception ignored) {
+            }
+
+            try {
                 com.osiris.autoplug.client.tasks.CustomTasksRunner.runHook(
                         com.osiris.autoplug.client.tasks.CustomTasksRunner.Hook.POST_AP_SHUTDOWN);
             } catch (Exception ignored) {

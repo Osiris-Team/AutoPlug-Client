@@ -254,6 +254,10 @@ public class ModrinthAPI {
         }
         if (file == null) throw new java.io.IOException("Compatible release has no JAR artifact");
         result.latestVersion = selected.get("version_number").getAsString();
+        if (selected.has("date_published") && !selected.get("date_published").isJsonNull()) {
+            result.releaseTimestampMs = com.osiris.autoplug.client.safety.ReleaseMaturityGate
+                    .parseTimestampMs(selected.get("date_published").getAsString());
+        }
         result.downloadUrl = file.get("url").getAsString(); result.fileName = file.get("filename").getAsString();
         result.fileSize = file.has("size") ? file.get("size").getAsLong() : -1;
         JsonObject hashes = file.getAsJsonObject("hashes");
@@ -305,6 +309,9 @@ public class ModrinthAPI {
         String latest = null;
         String type = ".jar";
         String downloadUrl = null;
+        String sha512 = null;
+        String sha1 = null;
+        long publishedMs = -1L;
         SearchResult.Type resultType = SearchResult.Type.UP_TO_DATE;
         try {
             if (id == null)
@@ -328,10 +335,19 @@ public class ModrinthAPI {
             }
 
             latest = release.get("version_number").getAsString().replaceAll("[^0-9.]", ""); // Before passing over remove everything except numbers and dots
-            if (new File(installPath).lastModified() < Instant.parse(release.get("date_published").getAsString()).toEpochMilli())
+            if (release.has("date_published") && !release.get("date_published").isJsonNull()) {
+                publishedMs = com.osiris.autoplug.client.safety.ReleaseMaturityGate
+                        .parseTimestampMs(release.get("date_published").getAsString());
+            }
+            if (publishedMs > 0 && new File(installPath).lastModified() < publishedMs)
                 resultType = SearchResult.Type.UPDATE_AVAILABLE;
             JsonObject releaseDownload = release.getAsJsonArray("files").get(0).getAsJsonObject();
             downloadUrl = releaseDownload.get("url").getAsString();
+            if (releaseDownload.has("hashes") && releaseDownload.get("hashes").isJsonObject()) {
+                JsonObject hashes = releaseDownload.getAsJsonObject("hashes");
+                if (hashes.has("sha512") && !hashes.get("sha512").isJsonNull()) sha512 = hashes.get("sha512").getAsString();
+                if (hashes.has("sha1") && !hashes.get("sha1").isJsonNull()) sha1 = hashes.get("sha1").getAsString();
+            }
             try {
                 String fileName = releaseDownload.get("filename").getAsString();
                 type = fileName.substring(fileName.lastIndexOf("."));
@@ -342,6 +358,9 @@ public class ModrinthAPI {
             resultType = SearchResult.Type.API_ERROR;
         }
         SearchResult result = new SearchResult(null, resultType, latest, downloadUrl, type, null, null, false);
+        result.sha512 = sha512;
+        result.sha1 = sha1;
+        result.releaseTimestampMs = publishedMs;
         result.setException(exception);
         return result;
     }

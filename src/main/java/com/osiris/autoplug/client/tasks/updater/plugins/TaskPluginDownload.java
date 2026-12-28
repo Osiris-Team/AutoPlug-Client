@@ -44,6 +44,13 @@ public class TaskPluginDownload extends BThread {
     private final boolean isPremium;
     public MinecraftPlugin plugin;
     public SearchResult searchResult;
+    /** When true, stops after download + supply-chain verification so StagingManager can test before production install. */
+    public boolean deferInstallForStaging;
+    /** Optional delta-snapshot manager/manifest for atomic pre-update rollback capture. */
+    public com.osiris.autoplug.client.safety.UpdateSnapshotManager snapshotManager;
+    public com.osiris.autoplug.client.safety.UpdateSnapshotManager.SnapshotManifest snapshotManifest;
+    public boolean isBlockedBySecurity;
+    public String securityBlockReason;
     private File dest;
     private boolean isDownloadSuccessful;
     private boolean isInstallSuccessful;
@@ -106,18 +113,55 @@ public class TaskPluginDownload extends BThread {
             finish(false);
         } else if (profile.equals("MANUAL")) {
             download();
+            com.osiris.autoplug.client.safety.SupplyChainSecurityGate.GateResult sec =
+                    com.osiris.autoplug.client.safety.SupplyChainSecurityGate.inspectFromConfig(dest, plName, searchResult);
+            if (!sec.allowed) {
+                isBlockedBySecurity = true;
+                securityBlockReason = sec.summary;
+                addWarning(sec.summary);
+                setStatus("Blocked manual download for " + plName + " (quarantined by security gate).");
+                finish(false);
+                return;
+            }
             isDownloadSuccessful = true;
         } else {
             download();
             isDownloadSuccessful = true;
-            AL.debug(this.getClass(), "Installing plugin into " + finalDest.getAbsolutePath());
-            if (finalDest.exists()) finalDest.delete();
-            finalDest.createNewFile();
-            if (deleteDest != null && deleteDest.exists()) deleteDest.delete();
-            FileUtils.copyFile(dest, finalDest);
-            isInstallSuccessful = true;
-            setStatus("Installed update for " + plName + " successfully!");
+            com.osiris.autoplug.client.safety.SupplyChainSecurityGate.GateResult sec =
+                    com.osiris.autoplug.client.safety.SupplyChainSecurityGate.inspectFromConfig(dest, plName, searchResult);
+            if (!sec.allowed) {
+                isBlockedBySecurity = true;
+                securityBlockReason = sec.summary;
+                addWarning(sec.summary);
+                setStatus("Blocked update for " + plName + " (quarantined by security gate).");
+                finish(false);
+                return;
+            }
+            if (deferInstallForStaging) {
+                setStatus("Downloaded & verified " + plName + " for staging test.");
+                return;
+            }
+            installStagedFile();
         }
+    }
+
+    /**
+     * Captures an optional pre-update delta snapshot and atomically installs {@code dest} into {@code finalDest}.
+     */
+    public void installStagedFile() throws Exception {
+        if (snapshotManager != null && snapshotManifest != null) {
+            String oldVer = plugin != null ? plugin.getVersion() : null;
+            synchronized (snapshotManager) {
+                snapshotManager.captureBeforeReplace(snapshotManifest, "PLUGIN", plName, oldVer, plLatestVersion, deleteDest, finalDest);
+            }
+        }
+        AL.debug(this.getClass(), "Installing plugin into " + finalDest.getAbsolutePath());
+        if (finalDest.exists()) finalDest.delete();
+        finalDest.createNewFile();
+        if (deleteDest != null && deleteDest.exists()) deleteDest.delete();
+        FileUtils.copyFile(dest, finalDest);
+        isInstallSuccessful = true;
+        setStatus("Installed update for " + plName + " successfully!");
     }
 
     public void download() throws Exception {

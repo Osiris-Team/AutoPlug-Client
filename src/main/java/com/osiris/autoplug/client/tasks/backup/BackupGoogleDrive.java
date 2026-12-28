@@ -117,7 +117,10 @@ public class BackupGoogleDrive {
             fileMetadata.setParents(Collections.singletonList(folderId));
         }
 
-        FileContent mediaContent = new FileContent("application/zip", fileToUpload);
+        String mimeType = fileToUpload.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".apenc")
+                ? "application/octet-stream"
+                : "application/zip";
+        FileContent mediaContent = new FileContent(mimeType, fileToUpload);
         File uploadedFile = drive.files().create(fileMetadata, mediaContent)
                 .setFields("id")
                 .execute();

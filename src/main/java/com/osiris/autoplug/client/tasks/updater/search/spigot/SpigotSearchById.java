@@ -53,9 +53,15 @@ public class SpigotSearchById {
         String downloadUrl = null;
         SearchResult.Type code = SearchResult.Type.UP_TO_DATE;
         boolean isPremium = false;
+        long releaseTs = -1L;
         try {
             // Get the latest version
-            latest = Json.getAsJsonArray(url).get(0).getAsJsonObject().get("name").getAsString();
+            JsonObject latestVersionObj = Json.getAsJsonArray(url).get(0).getAsJsonObject();
+            latest = latestVersionObj.get("name").getAsString();
+            if (latestVersionObj.has("releaseDate") && !latestVersionObj.get("releaseDate").isJsonNull()) {
+                releaseTs = com.osiris.autoplug.client.safety.ReleaseMaturityGate
+                        .parseTimestampMs(latestVersionObj.get("releaseDate").getAsString());
+            }
             if (latest != null)
                 latest = latest.replaceAll("[^0-9.]", ""); // Before passing over remove everything except numbers and dots
 
@@ -90,6 +96,7 @@ public class SpigotSearchById {
 
         AL.debug(this.getClass(), "[" + plugin.getName() + "] Finished check with results: code:" + code + " latest:" + latest + " downloadURL:" + downloadUrl + " type:" + type + " ");
         SearchResult result = new SearchResult(plugin, code, latest, downloadUrl, type, String.valueOf(spigotId), null, isPremium);
+        result.releaseTimestampMs = releaseTs;
         result.setException(exception);
         return result;
     }

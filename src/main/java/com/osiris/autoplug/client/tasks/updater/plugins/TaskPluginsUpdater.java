@@ -73,6 +73,10 @@ public class TaskPluginsUpdater extends BThread {
     private DataOutputStream online_dos;
     private int updatesAvailable = 0;
     private GeneralConfig generalConfig;
+    private boolean stagingEnabled;
+    private com.osiris.autoplug.client.safety.UpdateSnapshotManager batchSnapshotManager;
+    private com.osiris.autoplug.client.safety.UpdateSnapshotManager.SnapshotManifest batchSnapshotManifest;
+    private final List<TaskPluginDownload> deferredStagingDownloads = new ArrayList<>();
 
     public TaskPluginsUpdater(String name, BThreadManager manager) {
         super(name, manager);
@@ -96,6 +100,16 @@ public class TaskPluginsUpdater extends BThread {
             return;
         }
         if (Server.isRunning()) throw new Exception("Cannot perform plugins update while server is running!");
+
+        stagingEnabled = com.osiris.autoplug.client.safety.StagingManager.isEnabledInConfig();
+        if (com.osiris.autoplug.client.safety.UpdateSnapshotManager.isEnabledInConfig()) {
+            try {
+                batchSnapshotManager = com.osiris.autoplug.client.safety.UpdateSnapshotManager.fromConfig();
+                batchSnapshotManifest = batchSnapshotManager.beginSnapshot("PluginsUpdater");
+            } catch (Exception e) {
+                getWarnings().add(new BWarning(this, e, "Failed to initialize pre-update snapshot."));
+            }
+        }
 
         boolean webDbAvailable = false;
         String webDbUrl = null;
@@ -478,6 +492,14 @@ public class TaskPluginsUpdater extends BThread {
                 if (finishedDownloadTask.isDownloadSuccessful())
                     matchingResult.type = SearchResult.Type.UPDATE_DOWNLOADED;
 
+                if (finishedDownloadTask.deferInstallForStaging
+                        && finishedDownloadTask.isDownloadSuccessful()
+                        && !finishedDownloadTask.isBlockedBySecurity
+                        && finishedDownloadTask.getDownloadDest() != null
+                        && finishedDownloadTask.getDownloadDest().isFile()) {
+                    deferredStagingDownloads.add(finishedDownloadTask);
+                }
+
                 if (finishedDownloadTask.isInstallSuccessful()) {
                     matchingResult.type = SearchResult.Type.UPDATE_INSTALLED;
                     YamlSection jenkinsBuildId = pluginsConfig.get(
@@ -490,6 +512,79 @@ public class TaskPluginsUpdater extends BThread {
                         version.setValues(finishedDownloadTask.searchResult.getLatestVersion());
                 }
             }
+        }
+
+        // Ephemeral Staging Verification for deferred AUTOMATIC plugin updates (when enabled in safety.yml)
+        if (stagingEnabled && !deferredStagingDownloads.isEmpty()) {
+            setStatus("Testing " + deferredStagingDownloads.size() + " plugin update(s) in ephemeral staging server...");
+            List<com.osiris.autoplug.client.safety.StagingManager.CandidateUpdate> candidates = new ArrayList<>();
+            Map<String, TaskPluginDownload> taskByName = new LinkedHashMap<>();
+            File configuredPluginsDir = FileManager.convertRelativeToAbsolutePath(updaterConfig.plugins_updater_path.asString());
+            String pluginsSubdir = com.osiris.autoplug.client.safety.StagingManager
+                    .resolveRelativeSubdir(GD.WORKING_DIR, configuredPluginsDir, "plugins");
+            for (TaskPluginDownload dt : deferredStagingDownloads) {
+                candidates.add(new com.osiris.autoplug.client.safety.StagingManager.CandidateUpdate(
+                        "PLUGIN", dt.getPlName(), dt.getPlLatestVersion(),
+                        dt.getDownloadDest(), dt.getDeleteDest(), dt.getFinalDest(), pluginsSubdir));
+                taskByName.put(dt.getPlName(), dt);
+            }
+            com.osiris.autoplug.client.safety.StagingManager.BatchVerificationResult vr =
+                    com.osiris.autoplug.client.safety.StagingManager.verifyBatch(
+                            GD.WORKING_DIR, candidates,
+                            com.osiris.autoplug.client.safety.StagingManager.StagingOptions.fromConfig());
+            for (com.osiris.autoplug.client.safety.StagingManager.CandidateUpdate approved : vr.approved) {
+                TaskPluginDownload dt = taskByName.get(approved.name);
+                if (dt == null) continue;
+                try {
+                    dt.installStagedFile();
+                    for (SearchResult r : results) {
+                        if (r.getPlugin() != null && r.getPlugin().getName().equals(dt.getPlName())) {
+                            r.type = SearchResult.Type.UPDATE_INSTALLED;
+                            break;
+                        }
+                    }
+                    YamlSection jenkinsBuildId = pluginsConfig.get(
+                            pluginsConfigName, dt.getPlName(), "alternatives", "jenkins", "build-id");
+                    if (jenkinsBuildId != null && dt.searchResult != null && dt.searchResult.jenkinsId > 0)
+                        jenkinsBuildId.setValues(String.valueOf(dt.searchResult.jenkinsId));
+                    YamlSection version = pluginsConfig.get(pluginsConfigName, dt.getPlName(), "version");
+                    if (version != null && dt.searchResult != null && dt.searchResult.getLatestVersion() != null)
+                        version.setValues(dt.searchResult.getLatestVersion());
+                } catch (Exception e) {
+                    getWarnings().add(new BWarning(this, e, "Failed to install staging-approved plugin " + dt.getPlName()));
+                }
+            }
+            File quarantineDir = new File(GD.WORKING_DIR, "autoplug/quarantine");
+            for (com.osiris.autoplug.client.safety.StagingManager.CandidateUpdate rejected : vr.rejected) {
+                String reason = vr.rejectionReasons.getOrDefault(rejected.name, "Failed staging verification.");
+                com.osiris.autoplug.client.safety.SupplyChainSecurityGate.quarantineArtifact(
+                        rejected.downloadedFile, quarantineDir, rejected.name, "Staging failed: " + reason, null);
+                getWarnings().add(new BWarning(this, "[Staging] Quarantined plugin update '" + rejected.name
+                        + "' (" + rejected.newVersion + "): " + reason));
+            }
+        }
+
+        boolean anyInstalled = false;
+        List<String> installedLabels = new ArrayList<>();
+        for (SearchResult r : results) {
+            if (r.type == SearchResult.Type.UPDATE_INSTALLED) {
+                anyInstalled = true;
+                if (r.getPlugin() != null) {
+                    installedLabels.add("Plugin:" + r.getPlugin().getName()
+                            + (r.getLatestVersion() != null ? " " + r.getLatestVersion() : ""));
+                }
+            }
+        }
+        if (batchSnapshotManager != null && batchSnapshotManifest != null) {
+            batchSnapshotManager.finalizeSnapshot(batchSnapshotManifest);
+            if (anyInstalled && !batchSnapshotManifest.entries.isEmpty()) {
+                com.osiris.autoplug.client.safety.PostUpdateHealthMonitor.armForSnapshot(batchSnapshotManifest.id);
+            }
+        }
+        if (anyInstalled) {
+            com.osiris.autoplug.client.safety.LockfileManager.autoUpdateIfEnabled();
+            com.osiris.autoplug.client.safety.FileIntegrityMonitor.refreshBaselineIfEnabled();
+            com.osiris.autoplug.client.safety.ConfigGitTracker.recordPreUpdateBaselineIfEnabled("PluginsUpdater", installedLabels);
         }
 
         if (targetPluginName == null && new WebConfig().send_plugins_updater_results.asBoolean()) {
@@ -598,6 +693,17 @@ public class TaskPluginsUpdater extends BThread {
 
         String effectiveProfile = resolveEffectiveProfile(pl.customProfile, userProfile, profileOverride);
 
+        // Release Maturity Delay ("Soak Time") check for automatic updates (disabled by default in safety.yml)
+        if (effectiveProfile.equals(automaticProfile) && !pl.forceUpdate && profileOverride == null) {
+            com.osiris.autoplug.client.safety.ReleaseMaturityGate.Decision maturity =
+                    com.osiris.autoplug.client.safety.ReleaseMaturityGate.evaluateFromConfig(
+                            pl.getName(), latest, result.releaseTimestampMs);
+            if (!maturity.allowed) {
+                addInfo("[Safety] " + maturity.reason);
+                return;
+            }
+        }
+
         if (effectiveProfile.equals(notifyProfile)) {
             addInfo("NOTIFY: Plugin '" + pl.getName() + "' has an update available (" + pl.getVersion() + " -> " + latest + "). Download url: " + downloadUrl);
         } else {
@@ -618,6 +724,9 @@ public class TaskPluginsUpdater extends BThread {
                         File oldPl = new File(pl.getInstallationPath());
                         File dest = new File(pluginsDir, pl.getName() + "-LATEST-" + "[" + latest + "]" + ".jar");
                         TaskPluginDownload task = new TaskPluginDownload("PluginDownloader", getManager(), pl.getName(), latest, downloadUrl, pl.getIgnoreContentType(), effectiveProfile, dest, oldPl);
+                        task.deferInstallForStaging = stagingEnabled;
+                        task.snapshotManager = batchSnapshotManager;
+                        task.snapshotManifest = batchSnapshotManifest;
                         task.plugin = pl;
                         task.searchResult = result;
                         downloadTasksList.add(task);

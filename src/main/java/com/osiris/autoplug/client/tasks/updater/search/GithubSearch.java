@@ -127,10 +127,18 @@ public class GithubSearch {
         String downloadType = ".jar";
         String latestVersion = null;
         String fileName = null;
+        long publishedMs = -1L;
         try {
             JsonObject selectedRelease = fetchRelease(githubRepoName, normalizedType, token);
             if (selectedRelease == null) {
                 throw new Exception("No matching GitHub release (" + normalizedType + ") found for " + githubRepoName);
+            }
+            if (selectedRelease.has("published_at") && !selectedRelease.get("published_at").isJsonNull()) {
+                publishedMs = com.osiris.autoplug.client.safety.ReleaseMaturityGate
+                        .parseTimestampMs(selectedRelease.get("published_at").getAsString());
+            } else if (selectedRelease.has("created_at") && !selectedRelease.get("created_at").isJsonNull()) {
+                publishedMs = com.osiris.autoplug.client.safety.ReleaseMaturityGate
+                        .parseTimestampMs(selectedRelease.get("created_at").getAsString());
             }
 
             latestVersion = selectedRelease.get("tag_name").getAsString();
@@ -195,6 +203,7 @@ public class GithubSearch {
         SearchResult rs = new SearchResult(null, resultType, latestVersion, downloadUrl, downloadType, null, null, false);
         rs.setException(exception);
         rs.fileName = fileName;
+        rs.releaseTimestampMs = publishedMs;
         return rs;
     }
 

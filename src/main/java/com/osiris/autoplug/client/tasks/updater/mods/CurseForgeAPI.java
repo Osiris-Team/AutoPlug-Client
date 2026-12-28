@@ -86,19 +86,22 @@ public class CurseForgeAPI {
             }
             fileName = release.get("fileName").getAsString();
             downloadUrl = release.get("downloadUrl").getAsString();
+            long releaseTs = (release.has("fileDate") && !release.get("fileDate").isJsonNull())
+                    ? com.osiris.autoplug.client.safety.ReleaseMaturityGate.parseTimestampMs(release.get("fileDate").getAsString())
+                    : -1L;
+            String expectedSha1 = null;
+            if (release.has("hashes")) {
+                for (JsonElement value : release.getAsJsonArray("hashes")) {
+                    JsonObject hash = value.getAsJsonObject();
+                    if (hash.get("algo").getAsInt() == 1) expectedSha1 = hash.get("value").getAsString();
+                }
+            }
             if (fileName.contains(".")) type = fileName.substring(fileName.lastIndexOf("."));
             latest = fileName.replaceAll("[^0-9.]", "");
             if (latest.isEmpty() && release.has("displayName")) {
                 latest = release.get("displayName").getAsString().replaceAll("[^0-9.]", "");
             }
             if (plugin.getInstallationPath() != null && Files.isRegularFile(Paths.get(plugin.getInstallationPath()))) {
-                String expectedSha1 = null;
-                if (release.has("hashes")) {
-                    for (JsonElement value : release.getAsJsonArray("hashes")) {
-                        JsonObject hash = value.getAsJsonObject();
-                        if (hash.get("algo").getAsInt() == 1) expectedSha1 = hash.get("value").getAsString();
-                    }
-                }
                 if (expectedSha1 != null) {
                     String actualSha1 = com.osiris.autoplug.client.utils.UtilsCrypto.fastSHA1(new File(plugin.getInstallationPath()));
                     if (!expectedSha1.equalsIgnoreCase(actualSha1)) {
@@ -110,6 +113,11 @@ public class CurseForgeAPI {
             } else {
                 resultType = SearchResult.Type.UPDATE_AVAILABLE;
             }
+            SearchResult okResult = new SearchResult(plugin, resultType, latest, downloadUrl, type, null, String.valueOf(plugin.getBukkitId()), false);
+            okResult.fileName = fileName;
+            okResult.sha1 = expectedSha1;
+            okResult.releaseTimestampMs = releaseTs;
+            return okResult;
         } catch (Exception e) {
             exception = e;
             resultType = SearchResult.Type.API_ERROR;
@@ -240,6 +248,10 @@ public class CurseForgeAPI {
                 release.get("downloadUrl").getAsString(), ".jar", null, null, false);
         result.mod = mod; result.fileName = filename;
         result.fileSize = release.has("fileLength") ? release.get("fileLength").getAsLong() : -1;
+        if (release.has("fileDate") && !release.get("fileDate").isJsonNull()) {
+            result.releaseTimestampMs = com.osiris.autoplug.client.safety.ReleaseMaturityGate
+                    .parseTimestampMs(release.get("fileDate").getAsString());
+        }
         if (release.has("hashes")) for (JsonElement value : release.getAsJsonArray("hashes")) {
             JsonObject hash = value.getAsJsonObject();
             if (hash.get("algo").getAsInt() == 1) result.sha1 = hash.get("value").getAsString();

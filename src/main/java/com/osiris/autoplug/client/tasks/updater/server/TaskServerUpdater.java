@@ -107,6 +107,16 @@ public class TaskServerUpdater extends BThread {
                 return;
             }
             if (sr.type == SearchResult.Type.UPDATE_AVAILABLE) {
+                if (profile.equals("AUTOMATIC") && profileOverride == null) {
+                    com.osiris.autoplug.client.safety.ReleaseMaturityGate.Decision maturity =
+                            com.osiris.autoplug.client.safety.ReleaseMaturityGate.evaluateFromConfig(
+                                    serverSoftware, sr.latestVersion, sr.releaseTimestampMs);
+                    if (!maturity.allowed) {
+                        setStatus("[Safety] " + maturity.reason);
+                        setSuccess(true);
+                        return;
+                    }
+                }
                 doInstallDependingOnProfile(updaterConfig.server_github_version, sr.latestVersion, sr.downloadUrl, sr.fileName);
             }
         } else {
@@ -168,9 +178,26 @@ public class TaskServerUpdater extends BThread {
                         File final_dest = serverExe;
                         if (final_dest == null)
                             final_dest = new File(GD.WORKING_DIR + "/" + onlineFileName);
+                        com.osiris.autoplug.client.safety.UpdateSnapshotManager snapMgr = null;
+                        com.osiris.autoplug.client.safety.UpdateSnapshotManager.SnapshotManifest snapMan = null;
+                        if (com.osiris.autoplug.client.safety.UpdateSnapshotManager.isEnabledInConfig() && final_dest.isFile()) {
+                            snapMgr = com.osiris.autoplug.client.safety.UpdateSnapshotManager.fromConfig();
+                            snapMan = snapMgr.beginSnapshot("ServerUpdater");
+                            snapMgr.captureBeforeReplace(snapMan, "SERVER", serverSoftware != null ? serverSoftware : final_dest.getName(),
+                                    version.asString(), latestVersion, final_dest, final_dest);
+                        }
                         if (final_dest.exists()) final_dest.delete();
                         final_dest.createNewFile();
                         FileUtils.copyFile(cache_dest, final_dest);
+                        if (snapMgr != null && snapMan != null) {
+                            snapMgr.finalizeSnapshot(snapMan);
+                            com.osiris.autoplug.client.safety.PostUpdateHealthMonitor.armForSnapshot(snapMan.id);
+                        }
+                        com.osiris.autoplug.client.safety.LockfileManager.autoUpdateIfEnabled();
+                        com.osiris.autoplug.client.safety.FileIntegrityMonitor.refreshBaselineIfEnabled();
+                        com.osiris.autoplug.client.safety.ConfigGitTracker.recordPreUpdateBaselineIfEnabled(
+                                "ServerUpdater",
+                                java.util.Collections.singletonList("Server:" + (serverSoftware != null ? serverSoftware : final_dest.getName()) + " " + latestVersion));
                         setStatus("Server update was installed successfully (" + version.asString() + " -> " + latestVersion + ")!");
                         version.setValues(latestVersion);
                         updaterConfig.save();
@@ -233,8 +260,48 @@ public class TaskServerUpdater extends BThread {
             }
         });
 
+        // Pre-update snapshot for automatic MCServerUpdater installs (when enabled in safety.yml)
+        com.osiris.autoplug.client.safety.UpdateSnapshotManager mcSnapMgr = null;
+        com.osiris.autoplug.client.safety.UpdateSnapshotManager.SnapshotManifest mcSnapMan = null;
+        String preUpdateSha256 = null;
+        if ("AUTOMATIC".equalsIgnoreCase(profile)
+                && com.osiris.autoplug.client.safety.UpdateSnapshotManager.isEnabledInConfig()
+                && outputFile.isFile()) {
+            try {
+                preUpdateSha256 = com.osiris.autoplug.client.safety.SupplyChainSecurityGate.sha256(outputFile);
+                mcSnapMgr = com.osiris.autoplug.client.safety.UpdateSnapshotManager.fromConfig();
+                mcSnapMan = mcSnapMgr.beginSnapshot("ServerUpdater:" + serverSoftware);
+                mcSnapMgr.captureBeforeReplace(mcSnapMan, "SERVER", serverSoftware,
+                        updaterConfig.server_build_id.asString(), "latest", outputFile, outputFile);
+            } catch (Exception e) {
+                addWarning(new BWarning(this, e, "Failed to capture pre-update server snapshot."));
+            }
+        }
+
         // Do the update
         UpdateStatus status = updateBuilder.execute();
+        if (mcSnapMgr != null && mcSnapMan != null) {
+            boolean changed = false;
+            try {
+                if (outputFile.isFile() && preUpdateSha256 != null) {
+                    changed = !preUpdateSha256.equalsIgnoreCase(
+                            com.osiris.autoplug.client.safety.SupplyChainSecurityGate.sha256(outputFile));
+                }
+            } catch (Exception ignored) {
+            }
+            if (changed) {
+                mcSnapMgr.finalizeSnapshot(mcSnapMan);
+                com.osiris.autoplug.client.safety.PostUpdateHealthMonitor.armForSnapshot(mcSnapMan.id);
+                com.osiris.autoplug.client.safety.LockfileManager.autoUpdateIfEnabled();
+                com.osiris.autoplug.client.safety.FileIntegrityMonitor.refreshBaselineIfEnabled();
+                com.osiris.autoplug.client.safety.ConfigGitTracker.recordPreUpdateBaselineIfEnabled(
+                        "ServerUpdater",
+                        java.util.Collections.singletonList("Server:" + serverSoftware));
+            } else {
+                mcSnapMan.entries.clear();
+                mcSnapMgr.finalizeSnapshot(mcSnapMan); // cleans up empty snapshot
+            }
+        }
         if (status == UpdateStatus.OUT_OF_DATE) {
             setStatus("Update found!");
         } else {

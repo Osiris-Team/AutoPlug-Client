@@ -39,9 +39,11 @@ public class SearchResult {
     public Type type;
     public Exception exception;
     public String fileName;
-    /** Optional provider integrity metadata used by isolated profile migrations. */
-    public String sha512, sha1;
+    /** Optional provider integrity metadata used by isolated profile migrations and supply-chain verification. */
+    public String sha512, sha256, sha1;
     public long fileSize = -1;
+    /** Optional upstream release publish timestamp in epoch millis (-1 if unknown), used by ReleaseMaturityGate. */
+    public long releaseTimestampMs = -1L;
     /** Resolved provider identity, available to persist after successful application. */
     public String modrinthProjectId;
 

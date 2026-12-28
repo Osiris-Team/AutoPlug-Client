@@ -124,6 +124,10 @@ public class BackupConfig extends MyYaml {
                 "./autoplug/downloads",
                 "./autoplug/system",
                 "./autoplug/logs",
+                "./autoplug/staging",
+                "./autoplug/snapshots",
+                "./autoplug/quarantine",
+                "./autoplug/config-history",
                 "./plugins/dynmap",
                 "./plugins/WorldBorder"
         );

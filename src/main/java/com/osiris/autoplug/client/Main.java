@@ -29,6 +29,7 @@ import com.osiris.autoplug.client.configs.ModsConfig;
 import com.osiris.autoplug.client.configs.PluginsConfig;
 import com.osiris.autoplug.client.configs.RestarterConfig;
 import com.osiris.autoplug.client.configs.MCPConfig;
+import com.osiris.autoplug.client.configs.SafetyConfig;
 import com.osiris.autoplug.client.configs.SSHConfig;
 import com.osiris.autoplug.client.configs.SharedFilesConfig;
 import com.osiris.autoplug.client.configs.UpdaterConfig;
@@ -282,6 +283,10 @@ public class Main {
             utilsConfig.checkForDeprecatedSections(mcpConfig);
             allModules.addAll(mcpConfig.getAllInEdit());
 
+            SafetyConfig safetyConfig = new SafetyConfig();
+            utilsConfig.checkForDeprecatedSections(safetyConfig);
+            allModules.addAll(safetyConfig.getAllInEdit());
+
             PluginsConfig pluginsConfig = new PluginsConfig();
             ModsConfig modsConfig = new ModsConfig();
             new com.osiris.autoplug.client.configs.CustomTasksConfig();
@@ -335,6 +340,8 @@ public class Main {
             
             SSHManager.start(false);
             MCPManager.start(false);
+            com.osiris.autoplug.client.safety.FileIntegrityMonitor.startIfEnabled();
+            com.osiris.autoplug.client.safety.ServerWatchdog.startIfEnabled();
 
             CON = new ConMain();
             CON.open();

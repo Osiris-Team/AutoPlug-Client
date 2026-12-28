@@ -49,7 +49,7 @@ public class BeforeServerStartupTasks {
             loggerConfig = new LoggerConfig();
 
             // Wait until the main connection stuff is done, so the log isn't a mess
-            while (!Main.CON.isDone)
+            while (Main.CON != null && !Main.CON.isDone)
                 Thread.sleep(1000);
 
             // Do cool-down check stuff
@@ -118,11 +118,24 @@ public class BeforeServerStartupTasks {
             taskCustomRestarter.start();
 
             if (!isUpdaterCoolDownActive) {
-                taskJavaUpdater.start();
-                taskServerUpdater.start();
-                taskPluginsUpdater.start();
-                taskModsUpdater.start();
-                taskDatapacksUpdater.start();
+                if (com.osiris.autoplug.client.safety.StagingManager.isEnabledInConfig()) {
+                    // When ephemeral staging is enabled, finish Java & Server updates first so staging boots
+                    // against the updated JRE/server JAR and never races on the server executable.
+                    taskJavaUpdater.start();
+                    taskServerUpdater.start();
+                    while (!taskJavaUpdater.isFinished() || !taskServerUpdater.isFinished()) {
+                        Thread.sleep(500);
+                    }
+                    taskPluginsUpdater.start();
+                    taskModsUpdater.start();
+                    taskDatapacksUpdater.start();
+                } else {
+                    taskJavaUpdater.start();
+                    taskServerUpdater.start();
+                    taskPluginsUpdater.start();
+                    taskModsUpdater.start();
+                    taskDatapacksUpdater.start();
+                }
             }
 
             // Wait until the rest is finished

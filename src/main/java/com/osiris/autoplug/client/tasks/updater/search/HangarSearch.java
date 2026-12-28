@@ -55,6 +55,8 @@ public class HangarSearch {
         String downloadUrl = null;
         String downloadType = ".jar";
         String fileName = null;
+        String sha256 = null;
+        long createdAtMs = -1L;
 
         try {
             String projectId = normalizeProjectId(plugin.hangarId);
@@ -97,6 +99,11 @@ public class HangarSearch {
             latestVersion = rawName.replaceAll("[^0-9.]", "");
             if (latestVersion.isEmpty()) latestVersion = rawName;
 
+            if (selected.has("createdAt") && !selected.get("createdAt").isJsonNull()) {
+                createdAtMs = com.osiris.autoplug.client.safety.ReleaseMaturityGate
+                        .parseTimestampMs(selected.get("createdAt").getAsString());
+            }
+
             JsonObject platformDl = selected.getAsJsonObject("downloads").getAsJsonObject(hangarPlatform);
             if (platformDl.has("downloadUrl") && !platformDl.get("downloadUrl").isJsonNull()) {
                 downloadUrl = platformDl.get("downloadUrl").getAsString();
@@ -110,6 +117,9 @@ public class HangarSearch {
                     if (fileName.contains(".")) {
                         downloadType = fileName.substring(fileName.lastIndexOf("."));
                     }
+                }
+                if (fi.has("sha256Hash") && !fi.get("sha256Hash").isJsonNull()) {
+                    sha256 = fi.get("sha256Hash").getAsString();
                 }
             }
             if (downloadUrl == null || downloadUrl.isEmpty()) {
@@ -127,6 +137,8 @@ public class HangarSearch {
         SearchResult rs = new SearchResult(plugin, resultType, latestVersion, downloadUrl, downloadType, null, null, false);
         rs.setException(exception);
         rs.fileName = fileName;
+        rs.sha256 = sha256;
+        rs.releaseTimestampMs = createdAtMs;
         return rs;
     }
 

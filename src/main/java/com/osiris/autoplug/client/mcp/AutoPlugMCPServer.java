@@ -50,7 +50,8 @@ public class AutoPlugMCPServer {
 
     private static final List<String> BLOCKED_COMMAND_SUBSTRINGS = Arrays.asList(
             "rm -rf", "mkfs", "dd if=", "chmod 777", "powershell", "cmd /c",
-            "op ", "deop ", "ban-ip", "pardon-ip", "whitelist off", ";", "&&", "||", "\n", "\r"
+            "op ", "deop ", "ban-ip", "pardon-ip", "whitelist off", ".backup decrypt",
+            ";", "&&", "||", "\n", "\r"
     );
 
     private static final Pattern ID_NUMBER = Pattern.compile("\"id\"\\s*:\\s*(-?\\d+)");
@@ -417,7 +418,16 @@ public class AutoPlugMCPServer {
         }
         if (!allowMutating) {
             return lower.equals("list") || lower.equals("tps") || lower.equals("status")
-                    || lower.equals(".status") || lower.equals(".check");
+                    || lower.equals(".status") || lower.equals(".check")
+                    || lower.equals(".safety") || lower.equals(".safety status")
+                    || lower.equals(".safety fim check")
+                    || lower.equals(".rollback") || lower.equals(".rollback list")
+                    || lower.equals(".lockfile") || lower.equals(".lockfile show")
+                    || lower.equals(".lockfile verify") || lower.equals(".lockfile check")
+                    || lower.equals(".config") || lower.equals(".config status")
+                    || lower.equals(".config history") || lower.startsWith(".config history ")
+                    || lower.equals(".config log") || lower.startsWith(".config log ")
+                    || lower.equals(".config diff") || lower.startsWith(".config diff ");
         }
         return true;
     }

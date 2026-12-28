@@ -60,6 +60,10 @@ public class TaskModsUpdater extends BThread {
     private DataInputStream online_dis;
     private DataOutputStream online_dos;
     private int updatesAvailable = 0;
+    private boolean stagingEnabled;
+    private com.osiris.autoplug.client.safety.UpdateSnapshotManager batchSnapshotManager;
+    private com.osiris.autoplug.client.safety.UpdateSnapshotManager.SnapshotManifest batchSnapshotManifest;
+    private final List<TaskModDownload> deferredStagingDownloads = new ArrayList<>();
 
     public TaskModsUpdater(String name, BThreadManager manager) {
         super(name, manager);
@@ -74,6 +78,16 @@ public class TaskModsUpdater extends BThread {
             return;
         }
         if (Server.isRunning()) throw new Exception("Cannot perform mods update while server is running!");
+
+        stagingEnabled = com.osiris.autoplug.client.safety.StagingManager.isEnabledInConfig();
+        if (com.osiris.autoplug.client.safety.UpdateSnapshotManager.isEnabledInConfig()) {
+            try {
+                batchSnapshotManager = com.osiris.autoplug.client.safety.UpdateSnapshotManager.fromConfig();
+                batchSnapshotManifest = batchSnapshotManager.beginSnapshot("ModsUpdater");
+            } catch (Exception e) {
+                getWarnings().add(new BWarning(this, e, "Failed to initialize pre-update snapshot."));
+            }
+        }
 
         modsConfig = new ModsConfig();
         modsConfig.load(); // No lock needed, since there are no other threads that access this file
@@ -363,6 +377,17 @@ public class TaskModsUpdater extends BThread {
                 if (download.isDownloadSuccessful())
                     matchingResult.type = SearchResult.Type.UPDATE_DOWNLOADED;
 
+                if (download instanceof TaskModDownload) {
+                    TaskModDownload md = (TaskModDownload) download;
+                    if (md.deferInstallForStaging
+                            && md.isDownloadSuccessful()
+                            && !md.isBlockedBySecurity
+                            && md.getDownloadDest() != null
+                            && md.getDownloadDest().isFile()) {
+                        deferredStagingDownloads.add(md);
+                    }
+                }
+
                 if (download.isInstallSuccessful()) {
                     matchingResult.type = SearchResult.Type.UPDATE_INSTALLED;
                     YamlSection jenkinsBuildId = modsConfig.get(
@@ -376,6 +401,78 @@ public class TaskModsUpdater extends BThread {
                 }
 
             }
+        }
+
+        // Ephemeral Staging Verification for deferred AUTOMATIC mod updates (when enabled in safety.yml)
+        if (stagingEnabled && !deferredStagingDownloads.isEmpty()) {
+            setStatus("Testing " + deferredStagingDownloads.size() + " mod update(s) in ephemeral staging server...");
+            List<com.osiris.autoplug.client.safety.StagingManager.CandidateUpdate> candidates = new ArrayList<>();
+            java.util.Map<String, TaskModDownload> taskByName = new java.util.LinkedHashMap<>();
+            String modsSubdir = com.osiris.autoplug.client.safety.StagingManager
+                    .resolveRelativeSubdir(GD.WORKING_DIR, modsDir, "mods");
+            for (TaskModDownload md : deferredStagingDownloads) {
+                candidates.add(new com.osiris.autoplug.client.safety.StagingManager.CandidateUpdate(
+                        "MOD", md.getPlName(), md.getPlLatestVersion(),
+                        md.getDownloadDest(), md.getDeleteDest(), md.getFinalDest(), modsSubdir));
+                taskByName.put(md.getPlName(), md);
+            }
+            com.osiris.autoplug.client.safety.StagingManager.BatchVerificationResult vr =
+                    com.osiris.autoplug.client.safety.StagingManager.verifyBatch(
+                            GD.WORKING_DIR, candidates,
+                            com.osiris.autoplug.client.safety.StagingManager.StagingOptions.fromConfig());
+            for (com.osiris.autoplug.client.safety.StagingManager.CandidateUpdate approved : vr.approved) {
+                TaskModDownload md = taskByName.get(approved.name);
+                if (md == null) continue;
+                try {
+                    md.installStagedFile();
+                    for (SearchResult r : results) {
+                        if (r.mod != null && r.mod.getName().equals(md.getPlName())) {
+                            r.type = SearchResult.Type.UPDATE_INSTALLED;
+                            break;
+                        }
+                    }
+                    YamlSection jenkinsBuildId = modsConfig.get(
+                            modsConfigName, md.getPlName(), "alternatives", "jenkins", "build-id");
+                    if (jenkinsBuildId != null && md.getSearchResult() != null && md.getSearchResult().jenkinsId > 0)
+                        jenkinsBuildId.setValues(String.valueOf(md.getSearchResult().jenkinsId));
+                    YamlSection version = modsConfig.get(modsConfigName, md.getPlName(), "version");
+                    if (version != null && md.getSearchResult() != null && md.getSearchResult().getLatestVersion() != null)
+                        version.setValues(md.getSearchResult().getLatestVersion());
+                } catch (Exception e) {
+                    getWarnings().add(new BWarning(this, e, "Failed to install staging-approved mod " + md.getPlName()));
+                }
+            }
+            File quarantineDir = new File(GD.WORKING_DIR, "autoplug/quarantine");
+            for (com.osiris.autoplug.client.safety.StagingManager.CandidateUpdate rejected : vr.rejected) {
+                String reason = vr.rejectionReasons.getOrDefault(rejected.name, "Failed staging verification.");
+                com.osiris.autoplug.client.safety.SupplyChainSecurityGate.quarantineArtifact(
+                        rejected.downloadedFile, quarantineDir, rejected.name, "Staging failed: " + reason, null);
+                getWarnings().add(new BWarning(this, "[Staging] Quarantined mod update '" + rejected.name
+                        + "' (" + rejected.newVersion + "): " + reason));
+            }
+        }
+
+        boolean anyInstalled = false;
+        List<String> installedLabels = new ArrayList<>();
+        for (SearchResult r : results) {
+            if (r.type == SearchResult.Type.UPDATE_INSTALLED) {
+                anyInstalled = true;
+                if (r.mod != null) {
+                    installedLabels.add("Mod:" + r.mod.getName()
+                            + (r.getLatestVersion() != null ? " " + r.getLatestVersion() : ""));
+                }
+            }
+        }
+        if (batchSnapshotManager != null && batchSnapshotManifest != null) {
+            batchSnapshotManager.finalizeSnapshot(batchSnapshotManifest);
+            if (anyInstalled && !batchSnapshotManifest.entries.isEmpty()) {
+                com.osiris.autoplug.client.safety.PostUpdateHealthMonitor.armForSnapshot(batchSnapshotManifest.id);
+            }
+        }
+        if (anyInstalled) {
+            com.osiris.autoplug.client.safety.LockfileManager.autoUpdateIfEnabled();
+            com.osiris.autoplug.client.safety.FileIntegrityMonitor.refreshBaselineIfEnabled();
+            com.osiris.autoplug.client.safety.ConfigGitTracker.recordPreUpdateBaselineIfEnabled("ModsUpdater", installedLabels);
         }
 
         modsConfig.save();
@@ -428,6 +525,17 @@ public class TaskModsUpdater extends BThread {
             String effectiveProfile = com.osiris.autoplug.client.tasks.updater.plugins.TaskPluginsUpdater
                     .resolveEffectiveProfile(mod.customProfile, userProfile, profileOverride);
 
+            // Release Maturity Delay ("Soak Time") check for automatic updates (disabled by default in safety.yml)
+            if (effectiveProfile.equals(automaticProfile) && !mod.forceUpdate && profileOverride == null) {
+                com.osiris.autoplug.client.safety.ReleaseMaturityGate.Decision maturity =
+                        com.osiris.autoplug.client.safety.ReleaseMaturityGate.evaluateFromConfig(
+                                mod.getName(), latest, result.releaseTimestampMs);
+                if (!maturity.allowed) {
+                    addInfo("[Safety] " + maturity.reason);
+                    return;
+                }
+            }
+
             if (effectiveProfile.equals(notifyProfile)) {
                 if (mod instanceof SteamWorkshopMod)
                     addInfo("NOTIFY: Steam Workshop mod '" + mod.getName() + "' has an update available (" + mod.getVersion() + " -> " + latest + ").");
@@ -465,10 +573,14 @@ public class TaskModsUpdater extends BThread {
                         downloadTasksList.add(task);
                         task.start();
                     } else {
+                        File modsTargetDir = FileManager.convertRelativeToAbsolutePath(updaterConfig.mods_updater_path.asString());
                         File oldPl = new File(mod.installationPath);
-                        File dest = new File(GD.WORKING_DIR + "/mods/" + mod.getName() + "-LATEST-" + "[" + latest + "]" + ".jar");
+                        File dest = new File(modsTargetDir, mod.getName() + "-LATEST-" + "[" + latest + "]" + ".jar");
                         TaskModDownload task = new TaskModDownload("ModDownloader", getManager(), mod.getName(),
                                 latest, downloadUrl, mod.ignoreContentType, effectiveProfile, dest, oldPl);
+                        task.deferInstallForStaging = stagingEnabled;
+                        task.snapshotManager = batchSnapshotManager;
+                        task.snapshotManifest = batchSnapshotManifest;
                         task.mod = mod;
                         task.searchResult = result;
                         downloadTasksList.add(task);

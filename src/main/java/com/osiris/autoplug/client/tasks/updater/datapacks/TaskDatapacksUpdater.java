@@ -137,6 +137,16 @@ public class TaskDatapacksUpdater extends BThread {
                 checked++;
                 if (result != null && result.type == SearchResult.Type.UPDATE_AVAILABLE) {
                     String effectiveProfile = TaskPluginsUpdater.resolveEffectiveProfile(customProfile.asString(), globalProfile, profileOverride);
+                    if ("AUTOMATIC".equals(effectiveProfile) && profileOverride == null) {
+                        com.osiris.autoplug.client.safety.ReleaseMaturityGate.Decision maturity =
+                                com.osiris.autoplug.client.safety.ReleaseMaturityGate.evaluateFromConfig(
+                                        dpKey, result.latestVersion, result.releaseTimestampMs);
+                        if (!maturity.allowed) {
+                            addInfo("[Safety] " + maturity.reason);
+                            step();
+                            continue;
+                        }
+                    }
                     String dlUrl = (customDownloadUrl.asString() != null && !customDownloadUrl.asString().trim().isEmpty())
                             ? customDownloadUrl.asString().trim()
                             : result.downloadUrl;
@@ -155,6 +165,13 @@ public class TaskDatapacksUpdater extends BThread {
                         dl.start();
                         while (!dl.isFinished()) Thread.sleep(250);
                         if (dl.isSuccess()) {
+                            com.osiris.autoplug.client.safety.SupplyChainSecurityGate.GateResult sec =
+                                    com.osiris.autoplug.client.safety.SupplyChainSecurityGate.inspectFromConfig(cacheDest, dpKey, result);
+                            if (!sec.allowed) {
+                                addWarning(sec.summary);
+                                step();
+                                continue;
+                            }
                             if ("AUTOMATIC".equals(effectiveProfile)) {
                                 File finalDest = new File(dpFile.getParentFile(), dlName);
                                 if (!dpFile.equals(finalDest) && dpFile.exists()) dpFile.delete();
@@ -226,18 +243,31 @@ public class TaskDatapacksUpdater extends BThread {
         String fileName = selectedFile.get("filename").getAsString();
         SearchResult.Type type = SearchResult.Type.UPDATE_AVAILABLE;
 
-        if (installedZip != null && installedZip.isFile() && selectedFile.has("hashes")) {
+        String expectedSha512 = null;
+        String expectedSha1 = null;
+        if (selectedFile.has("hashes") && selectedFile.get("hashes").isJsonObject()) {
             JsonObject hashes = selectedFile.getAsJsonObject("hashes");
-            if (hashes.has("sha1")) {
-                String expected = hashes.get("sha1").getAsString();
+            if (hashes.has("sha512") && !hashes.get("sha512").isJsonNull()) {
+                expectedSha512 = hashes.get("sha512").getAsString();
+            }
+            if (hashes.has("sha1") && !hashes.get("sha1").isJsonNull()) {
+                expectedSha1 = hashes.get("sha1").getAsString();
+            }
+            if (installedZip != null && installedZip.isFile() && expectedSha1 != null) {
                 String actual = com.osiris.autoplug.client.utils.UtilsCrypto.fastSHA1(installedZip);
-                if (expected.equalsIgnoreCase(actual)) {
+                if (expectedSha1.equalsIgnoreCase(actual)) {
                     type = SearchResult.Type.UP_TO_DATE;
                 }
             }
         }
         SearchResult sr = new SearchResult(null, type, versionNum, url, ".zip", null, null, false);
         sr.fileName = fileName;
+        sr.sha512 = expectedSha512;
+        sr.sha1 = expectedSha1;
+        if (latestRelease.has("date_published") && !latestRelease.get("date_published").isJsonNull()) {
+            sr.releaseTimestampMs = com.osiris.autoplug.client.safety.ReleaseMaturityGate
+                    .parseTimestampMs(latestRelease.get("date_published").getAsString());
+        }
         return sr;
     }
 

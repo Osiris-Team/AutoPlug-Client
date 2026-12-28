@@ -37,7 +37,7 @@ public class JPM {
 // Override default configurations
             this.groupId = "com.osiris.autoplug.client";
             this.artifactId = "AutoPlug-Client";
-            this.version = "11.0.2";
+            this.version = "11.0.3";
             this.mainClass = "com.osiris.autoplug.client.Main";
             this.jarName = "AutoPlug-Client-original.jar";
             this.fatJarName = "AutoPlug-Client.jar";
@@ -105,6 +105,9 @@ public class JPM {
             // Minecraft client:
             implementation("org.nanohttpd:nanohttpd:2.3.1");
             implementation("org.glavo.kala:kala-compress:1.27.1-1");
+
+            // Embedded Git (pure Java, Java 8/9 compatible) for opt-in config change tracking:
+            implementation("org.eclipse.jgit:org.eclipse.jgit:5.13.3.202401111512-r");
 
             testImplementation("org.junit.jupiter:junit-jupiter:5.9.2");
 

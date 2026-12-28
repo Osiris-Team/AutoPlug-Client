@@ -96,7 +96,15 @@ public class TaskBackup extends BThread {
 
         List<File> filesToBackup = new ArrayList<>();
         if (config.backup_include.asBoolean()) filesToBackup.addAll(config.getIncludedFiles());
-        List<File> excludedFiles = config.backup_exclude.asBoolean() ? config.getExcludedFiles() : Collections.emptyList();
+        List<File> excludedFiles = new ArrayList<>();
+        if (config.backup_exclude.asBoolean()) {
+            excludedFiles.addAll(config.getExcludedFiles());
+            // Never archive ephemeral staging clones or quarantined malicious JARs into backups
+            File stagingDir = new File(com.osiris.autoplug.client.utils.GD.WORKING_DIR, "autoplug/staging");
+            File quarantineDir = new File(com.osiris.autoplug.client.utils.GD.WORKING_DIR, "autoplug/quarantine");
+            if (!excludedFiles.contains(stagingDir)) excludedFiles.add(stagingDir);
+            if (!excludedFiles.contains(quarantineDir)) excludedFiles.add(quarantineDir);
+        }
 
         // Issue #216: Parity check (CRC-32) before creating a new backup
         String computedCrc = null;
@@ -133,62 +141,76 @@ public class TaskBackup extends BThread {
 
         boolean compress = config.backup_compress.asBoolean();
         File backupOutput;
+        // Reserve +1 step for post-archive verification, encryption & upload so isFinished() only becomes true at finish().
+        setMax(Math.max(1, filesToBackup.size()) + 1);
         if (compress) {
             String server_backup_dest = autoplug_backups.getAbsolutePath() + "/" + formattedDate + "-BACKUP.zip";
             backupOutput = new File(server_backup_dest);
             setStatus("Creating backup zip...");
-            ZipFile zip = new ZipFile(server_backup_dest);
-            ProgressMonitor progress = zip.getProgressMonitor();
-            BThread _this = this;
-            new Thread(() -> {
+            try (ZipFile zip = new ZipFile(server_backup_dest)) {
+                ProgressMonitor progress = zip.getProgressMonitor();
+                BThread _this = this;
+                Thread progressThread = new Thread(() -> {
+                    try {
+                        while (!_this.isFinished() && !Thread.currentThread().isInterrupted()) { // Parent thread
+                            setStatus("Backing up " + progress.getFileName() + " " + progress.getPercentDone() + "% - " + progress.getCurrentTask());
+                            Thread.sleep(100);
+                        }
+                    } catch (InterruptedException ignored) {
+                    } catch (Exception e) {
+                        addWarning(new BWarning(this, e));
+                    }
+                });
+                progressThread.setDaemon(true);
+                progressThread.start();
                 try {
-                    while (!_this.isFinished()) { // Parent thread
-                        setStatus("Backing up " + progress.getFileName() + " " + progress.getPercentDone() + "% - " + progress.getCurrentTask());
-                        Thread.sleep(100);
+                    if (config.backup_exclude.asBoolean()) {
+                        for (File file : excludedFiles) {
+                            AL.debug(this.getClass(), "Excluded '" + file.getName() + "' from backup. Full path: " + file.getAbsolutePath());
+                        }
+                        Set<Path> excludedPaths = normalizePaths(excludedFiles);
+                        excludedPaths.add(backupOutput.toPath().toAbsolutePath().normalize());
+                        ExcludeFileFilter excludeFileFilter = f -> f != null
+                                && isExcluded(f.toPath().toAbsolutePath().normalize(), excludedPaths);
+                        for (File file : filesToBackup) { // Add each file to the zip
+                            try {
+                                ZipParameters zipParameters = new ZipParameters();
+                                zipParameters.setExcludeFileFilter(excludeFileFilter);
+                                if (file.isDirectory())
+                                    zip.addFolder(file, zipParameters);
+                                else
+                                    zip.addFile(file, zipParameters);
+                            } catch (Exception e) {
+                                getWarnings().add(new BWarning(this, e, "Failed to add " + file.getName() + " to zip."));
+                            }
+                            step();
+                        }
+                    } else {
+                        Path selfZipPath = backupOutput.toPath().toAbsolutePath().normalize();
+                        ExcludeFileFilter selfFilter = f -> f != null
+                                && f.toPath().toAbsolutePath().normalize().equals(selfZipPath);
+                        for (File file : filesToBackup) { // Add each file to the zip
+                            try {
+                                ZipParameters zipParameters = new ZipParameters();
+                                zipParameters.setExcludeFileFilter(selfFilter);
+                                if (file.isDirectory())
+                                    zip.addFolder(file, zipParameters);
+                                else
+                                    zip.addFile(file, zipParameters);
+                            } catch (Exception e) {
+                                getWarnings().add(new BWarning(this, e, "Failed to add " + file.getName() + " to zip."));
+                            }
+                            step();
+                        }
                     }
-                } catch (Exception e) {
-                    addWarning(new BWarning(this, e));
-                }
-            }).start();
-
-            if (config.backup_exclude.asBoolean()) {
-                for (File file : excludedFiles) {
-                    AL.debug(this.getClass(), "Excluded '" + file.getName() + "' from backup. Full path: " + file.getAbsolutePath());
-                }
-                ExcludeFileFilter excludeFileFilter = excludedFiles::contains;
-                setMax(filesToBackup.size());
-                for (File file : filesToBackup) { // Add each file to the zip
-                    try {
-                        ZipParameters zipParameters = new ZipParameters();
-                        zipParameters.setExcludeFileFilter(excludeFileFilter);
-                        if (file.isDirectory())
-                            zip.addFolder(file, zipParameters);
-                        else
-                            zip.addFile(file, zipParameters);
-                    } catch (Exception e) {
-                        getWarnings().add(new BWarning(this, e, "Failed to add " + file.getName() + " to zip."));
-                    }
-                    step();
-                }
-            } else {
-                setMax(filesToBackup.size());
-                for (File file : filesToBackup) { // Add each file to the zip
-                    try {
-                        if (file.isDirectory())
-                            zip.addFolder(file);
-                        else
-                            zip.addFile(file);
-                    } catch (Exception e) {
-                        getWarnings().add(new BWarning(this, e, "Failed to add " + file.getName() + " to zip."));
-                    }
-                    step();
+                } finally {
+                    progressThread.interrupt();
                 }
             }
         } else {
             // Issue #138: Uncompressed directory backup
             backupOutput = new File(autoplug_backups, formattedDate + "-BACKUP");
             setStatus("Creating uncompressed backup folder...");
-            setMax(Math.max(1, filesToBackup.size()));
             copyUncompressedBackup(filesToBackup, excludedFiles, backupOutput, (file, err) ->
                     getWarnings().add(new BWarning(this, err, "Failed to copy " + file.getName() + " to backup folder.")));
             step();
@@ -206,8 +228,64 @@ public class TaskBackup extends BThread {
             }
         }
 
+        // Pro-Admin Backup Integrity Verification & Client-Side AES-256-GCM Encryption (both disabled by default in safety.yml)
+        boolean abortUploadDueToIntegrityFailure = false;
+        try {
+            com.osiris.autoplug.client.configs.SafetyConfig safetyCfg = new com.osiris.autoplug.client.configs.SafetyConfig();
+            if (safetyCfg.backup_verify_enable.asBoolean()) {
+                setStatus("Verifying backup integrity...");
+                com.osiris.autoplug.client.safety.BackupSafetyService.VerificationResult vr =
+                        com.osiris.autoplug.client.safety.BackupSafetyService.verifyBackup(
+                                backupOutput,
+                                autoplug_backups,
+                                safetyCfg.backup_verify_min_size_bytes.asInt(),
+                                safetyCfg.backup_verify_max_size_drop_percent.asInt());
+                if (!vr.valid) {
+                    abortUploadDueToIntegrityFailure = true;
+                    getWarnings().add(new BWarning(this, "[BackupVerify] FAILED: " + vr.error));
+                } else {
+                    AL.info("[BackupVerify] Verified " + backupOutput.getName()
+                            + " (" + vr.entriesVerified + " file(s), " + vr.sizeBytes + " bytes).");
+                    for (String w : vr.warnings) {
+                        getWarnings().add(new BWarning(this, "[BackupVerify] " + w));
+                    }
+                }
+            }
+            if (!abortUploadDueToIntegrityFailure && safetyCfg.backup_encryption_enable.asBoolean()) {
+                if (!backupOutput.isFile()) {
+                    abortUploadDueToIntegrityFailure = true;
+                    getWarnings().add(new BWarning(this, "[BackupCrypto] Encryption requires compressed ZIP backups (backup.compress: true) — aborting upload to avoid sending plaintext."));
+                } else {
+                    String pass = safetyCfg.backup_encryption_passphrase.asString();
+                    if (pass == null || pass.trim().isEmpty()) {
+                        abortUploadDueToIntegrityFailure = true;
+                        getWarnings().add(new BWarning(this, "[BackupCrypto] backup.encryption.enable is true but passphrase is empty — skipping encryption and aborting upload to avoid sending plaintext!"));
+                    } else {
+                        setStatus("Encrypting backup with AES-256-GCM...");
+                        File encryptedFile = new File(backupOutput.getAbsolutePath()
+                                + com.osiris.autoplug.client.safety.BackupSafetyService.ENCRYPTED_EXTENSION);
+                        com.osiris.autoplug.client.safety.BackupSafetyService.encryptFile(
+                                backupOutput, encryptedFile, pass.toCharArray());
+                        if (safetyCfg.backup_encryption_delete_plaintext.asBoolean()) {
+                            FileUtils.deleteQuietly(backupOutput);
+                        }
+                        backupOutput = encryptedFile;
+                        AL.info("[BackupCrypto] Created encrypted backup: " + encryptedFile.getName());
+                    }
+                }
+            }
+        } catch (Exception e) {
+            try {
+                if (new com.osiris.autoplug.client.configs.SafetyConfig().backup_encryption_enable.asBoolean()) {
+                    abortUploadDueToIntegrityFailure = true;
+                }
+            } catch (Exception ignored) {
+            }
+            getWarnings().add(new BWarning(this, e, "Backup safety verification/encryption encountered an error."));
+        }
+
         // Upload
-        if (config.backup_upload.asBoolean()) {
+        if (config.backup_upload.asBoolean() && !abortUploadDueToIntegrityFailure) {
             if (!compress && backupOutput.isDirectory()) {
                 getWarnings().add(new BWarning(this, "Upload of uncompressed backup directories is not supported directly; enable compress: true to upload as zip."));
             } else {
@@ -265,7 +343,7 @@ public class TaskBackup extends BThread {
         File[] children = backupDir.listFiles();
         if (children == null) return entries;
         for (File f : children) {
-            if (f.isFile() && f.getName().endsWith(".zip")) {
+            if (f.isFile() && (f.getName().endsWith(".zip") || f.getName().endsWith(".zip.apenc"))) {
                 entries.add(f);
             } else if (f.isDirectory() && f.getName().endsWith("-BACKUP")) {
                 entries.add(f);

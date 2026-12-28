@@ -144,16 +144,67 @@ public final class Server {
     }
 
     public static synchronized void restart() {
+        executeAtomicRestart(false, null);
+    }
+
+    /**
+     * Atomically stops (or kills) the server, runs an optional offline maintenance step (such as
+     * rolling back an update snapshot), and starts the server again while holding {@link #isRestarting}
+     * so {@link #threadServerAliveChecker} never triggers a competing crash restart.
+     */
+    public static synchronized void executeAtomicRestart(boolean forceKill, @Nullable Runnable betweenStopAndStart) {
         if (autoStopRequested) return;
-        //Before starting make backups and check for updates
-        AL.info("Restarting server...");
+        AL.info(forceKill ? "Force-restarting server..." : "Restarting server...");
         try {
             isRestarting.set(true);
-            stop();
+            if (isRunning()) {
+                if (forceKill) {
+                    kill();
+                } else {
+                    try {
+                        stop();
+                    } catch (Exception e) {
+                        AL.warn("Graceful stop failed during restart, killing server: " + e.getMessage());
+                        kill();
+                    }
+                }
+            }
+            if (betweenStopAndStart != null) {
+                betweenStopAndStart.run();
+            }
             start();
         } catch (Exception e) {
             AL.warn(e);
-        } finally { isRestarting.set(false); }
+        } finally {
+            isRestarting.set(false);
+        }
+    }
+
+    /**
+     * Resolves the AutoPlug-managed Java executable under {@code ./autoplug/system/jre}, or {@code null}
+     * if none is installed. Shared by {@link #createProcess()} and {@code StagingManager}.
+     */
+    @Nullable
+    public static File resolveManagedJavaExecutable() {
+        try {
+            FileManager fileManager = new FileManager();
+            File jreFolder = new File(GD.WORKING_DIR + "/autoplug/system/jre");
+            List<File> folders = fileManager.getFoldersFrom(jreFolder);
+            if (folders.isEmpty()) return null;
+            File javaInstallationFolder = folders.get(0);
+            File javaBinFolder = new File(javaInstallationFolder + "/bin");
+            if (!javaBinFolder.exists()) javaBinFolder = new File(javaInstallationFolder + "/Contents/Home/bin");
+            if (!javaBinFolder.exists()) javaBinFolder = new File(javaInstallationFolder + "/Contents/HOME/bin");
+            if (!javaBinFolder.exists()) return null;
+            String expectedName = SystemUtils.IS_OS_WINDOWS ? "java.exe" : "java";
+            for (File file : fileManager.getFilesFrom(javaBinFolder)) {
+                if (file.getName().equals(expectedName)) {
+                    return file;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
     }
 
     /**
@@ -166,6 +217,15 @@ public final class Server {
         AL.debug(Server.class, "ASYNC_SERVER_IN: " + ASYNC_SERVER_IN);
 
         if (isRunning()) {
+            com.osiris.autoplug.client.safety.ServerWatchdog.performSafeStopSaveIfEnabled(
+                    ASYNC_SERVER_IN,
+                    cmd -> {
+                        try {
+                            submitCommand(cmd);
+                        } catch (IOException e) {
+                            AL.warn("SafeStop failed to submit save command: " + e.getMessage());
+                        }
+                    });
             YamlSection stopCommand = new GeneralConfig().server_stop_command;
             List<SmartString> values = stopCommand.getValues();
             if (values.isEmpty()) {
@@ -192,6 +252,7 @@ public final class Server {
             }
 
             ASYNC_SERVER_IN = null;
+            com.osiris.autoplug.client.safety.ConfigGitTracker.onServerStopped();
         } else {
             AL.warn("Server not running!");
         }
@@ -233,6 +294,11 @@ public final class Server {
 
     public static boolean isRunning() {
         return process != null && process.isAlive();
+    }
+
+    @Nullable
+    public static Process getProcess() {
+        return process;
     }
 
     private static void createProcess() throws Exception {
@@ -323,11 +389,15 @@ public final class Server {
         processBuilder.redirectInput(ProcessBuilder.Redirect.PIPE);
         processBuilder.redirectOutput(ProcessBuilder.Redirect.PIPE);
         process = processBuilder.start();
+        com.osiris.autoplug.client.safety.ServerWatchdog.markServerStarted();
 
         // Server OutputStream writes to our process InputStream, thus we can read its output:
         ASYNC_SERVER_IN = new AsyncInputStream(process.getInputStream());
         ASYNC_SERVER_IN.listeners.add(line -> {
             try {
+                com.osiris.autoplug.client.safety.ServerWatchdog.onServerConsoleLine(line);
+                com.osiris.autoplug.client.safety.PostUpdateHealthMonitor.onServerConsoleLine(line);
+                com.osiris.autoplug.client.safety.ConfigGitTracker.onServerConsoleLine(line);
                 Ansi ansi = Ansi.ansi();
                 if (colorServerLog && !line.contains("\u001B[")) {
                     if (StringUtils.containsIgnoreCase(line, "error") ||
@@ -385,7 +455,9 @@ public final class Server {
                                         isKill.set(false);
                                     } else {
                                         AL.warn("Server crash was detected! Exit-Code should be 0, but is '" + exitCode + "'!");
-                                        if (new GeneralConfig().server_restart_on_crash.asBoolean()) {
+                                        boolean rolledBack = com.osiris.autoplug.client.safety.PostUpdateHealthMonitor
+                                                .onUnexpectedServerCrash(exitCode);
+                                        if (!rolledBack && new GeneralConfig().server_restart_on_crash.asBoolean()) {
                                             AL.info("Restart on crash is enabled, thus the server is restarting...");
                                             Server.start();
                                         }

@@ -28,28 +28,46 @@ public class UtilsJar {
         GeneralConfig generalConfig = new GeneralConfig();
         String path = generalConfig.server_start_command.asString();
         if (path == null) return null;
+        File result;
         if (path.contains("-jar ")) { // jar file
             path = path.substring(path.indexOf("-jar "));
             if (path.charAt(5) == '"') {
+                int end = -1;
                 for (int i = 6; i < path.length(); i++) {
-                    char c = path.charAt(i);
-                    if (c == '\"') return new File(path.substring(6, i));
+                    if (path.charAt(i) == '\"') {
+                        end = i;
+                        break;
+                    }
                 }
-                throw new RuntimeException("Server jar path started with \" but didn't finish with another \"!" + path);
+                if (end == -1)
+                    throw new RuntimeException("Server jar path started with \" but didn't finish with another \"!" + path);
+                result = new File(path.substring(6, end));
             } else {
-                return new File(path.split(" ")[1]);
+                result = new File(path.split(" ")[1]);
             }
         } else { // probably exe file
             if (path.startsWith("\"")) {
+                int end = -1;
                 for (int i = 1; i < path.length(); i++) {
-                    char c = path.charAt(i);
-                    if (c == '\"') return new File(path.substring(1, i));
+                    if (path.charAt(i) == '\"') {
+                        end = i;
+                        break;
+                    }
                 }
-                throw new RuntimeException("Server jar path started with \" but didn't finish with another \"! " + path);
+                if (end == -1)
+                    throw new RuntimeException("Server jar path started with \" but didn't finish with another \"! " + path);
+                result = new File(path.substring(1, end));
             } else {
-                return new File(path.split(" ")[0]);
+                result = new File(path.split(" ")[0]);
             }
         }
+        if (!result.isAbsolute() && GD.WORKING_DIR != null) {
+            File inWorkingDir = new File(GD.WORKING_DIR, result.getPath());
+            if (inWorkingDir.exists() || !result.exists()) {
+                return inWorkingDir;
+            }
+        }
+        return result;
     }
 
     /**

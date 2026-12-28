@@ -39,6 +39,7 @@ public class UtilsConfig {
     private final List<String> ymlGithubToken = new UpdaterConfig().github_token.getKeys();
     private final List<String> ymlMcpAuthToken = Arrays.asList("mcp", "auth-token");
     private final List<String> ymlSshPassword = Arrays.asList("ssh", "password");
+    private final List<String> ymlBackupEncryptionPassphrase = Arrays.asList("safety", "backup", "encryption", "passphrase");
 
     public UtilsConfig() throws NotLoadedException, YamlReaderException, YamlWriterException, IOException, IllegalKeyException, DuplicateKeyException, IllegalListException {
     }
@@ -89,7 +90,8 @@ public class UtilsConfig {
                                 || sec.getKeys().equals(ymlSteamLogin)
                                 || sec.getKeys().equals(ymlGithubToken)
                                 || sec.getKeys().equals(ymlMcpAuthToken)
-                                || sec.getKeys().equals(ymlSshPassword)))
+                                || sec.getKeys().equals(ymlSshPassword)
+                                || sec.getKeys().equals(ymlBackupEncryptionPassphrase)))
                     AL.debug(this.getClass(), sec.getKeys().toString() + " VAL: NOT SHOWN DUE TO SECURITY RISK  DEF: " + utils.valuesListToStringList(sec.getDefValues()).toString());
                 else
                     AL.debug(this.getClass(), sec.getKeys().toString() + " VAL: " + utils.valuesListToStringList(sec.getValues()).toString() + " DEF: " + utils.valuesListToStringList(sec.getDefValues()).toString());

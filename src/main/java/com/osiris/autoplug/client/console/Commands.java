@@ -154,10 +154,16 @@ public final class Commands {
                     AL.info(".update mods (.umods) | .update mod <name> (.umod <name>) | .update datapacks (.udatapacks)");
                     AL.info(".mupdate | Installs downloaded plugin jars from ./autoplug/downloads into ./plugins");
                     AL.info("");
-                    AL.info("Security scanner commands:");
+                    AL.info("Security & Pro-Admin Safety commands (./autoplug/safety.yml):");
                     AL.info(".scan (.sc) | Scans the current working directory for potentially malicious jar files");
                     AL.info(".scan plugins (.scp) | Scans the ./plugins folder for potentially malicious jar files");
                     AL.info(".scan <folder-path> (.sc <folder-path>) | Scans the provided folder for malicious jar files");
+                    AL.info(".safety status | fim check | fim baseline | dump | Inspect safety modules, FIM & thread dumps");
+                    AL.info(".rollback list | latest | <snapshot-id> | List or restore pre-update delta snapshots");
+                    AL.info(".lockfile generate | verify | show | Manage reproducible autoplug-lock.json");
+                    AL.info(".staging test | Run an on-demand ephemeral staging boot verification");
+                    AL.info(".config status | diff [commit] | history [n] | commit [msg] | restore <commit> [file] | Embedded Git config history");
+                    AL.info(".backup decrypt <file.apenc> [output.zip] | Decrypt an AES-256-GCM encrypted backup");
                     AL.info("");
                     AL.info(".ssh stop | Stops the SSH-Server");
                     AL.info(".ssh start | Starts the SSH-Server");
@@ -492,6 +498,24 @@ public final class Commands {
                     backupTask.start();
                     new UtilsTasks().printResultsWhenDone(myManager.manager);
                     return true;
+                } else if (command.startsWith(".backup decrypt ")) {
+                    handleBackupDecryptCommand(command);
+                    return true;
+                } else if (command.equals(".rollback") || command.startsWith(".rollback ")) {
+                    handleRollbackCommand(command);
+                    return true;
+                } else if (command.equals(".lockfile") || command.startsWith(".lockfile ")) {
+                    handleLockfileCommand(command);
+                    return true;
+                } else if (command.equals(".staging") || command.startsWith(".staging ")) {
+                    handleStagingCommand(command);
+                    return true;
+                } else if (command.equals(".safety") || command.startsWith(".safety ")) {
+                    handleSafetyCommand(command);
+                    return true;
+                } else if (command.equals(".config") || command.startsWith(".config ")) {
+                    handleConfigGitCommand(command);
+                    return true;
                 } else if (command.equals(".ssh stop")) {
                     SSHManager.stop(true);
                     return true;
@@ -736,6 +760,10 @@ public final class Commands {
         // Issue #218: Persist the chosen source ID/URL into plugins.yml immediately
         String configPlName = installedPl != null ? installedPl.getName() : safeName;
         persistInstalledPluginSource(configPlName, installedPl, result.plugin);
+        com.osiris.autoplug.client.safety.LockfileManager.autoUpdateIfEnabled();
+        com.osiris.autoplug.client.safety.FileIntegrityMonitor.refreshBaselineIfEnabled();
+        com.osiris.autoplug.client.safety.ConfigGitTracker.recordPreUpdateBaselineIfEnabled(
+                "InstallPlugin", java.util.Collections.singletonList("Plugin:" + configPlName));
 
         AL.info("Installed to: " + finalDest);
 
@@ -923,6 +951,10 @@ public final class Commands {
         // Persist source metadata into mods.yml (#218)
         String configModName = installedMod != null ? installedMod.getName() : safeName;
         persistInstalledModSource(configModName, installedMod, result.mod);
+        com.osiris.autoplug.client.safety.LockfileManager.autoUpdateIfEnabled();
+        com.osiris.autoplug.client.safety.FileIntegrityMonitor.refreshBaselineIfEnabled();
+        com.osiris.autoplug.client.safety.ConfigGitTracker.recordPreUpdateBaselineIfEnabled(
+                "InstallMod", java.util.Collections.singletonList("Mod:" + configModName));
         AL.info("Installed to: " + finalDest);
 
         // Issue #245: Auto-install required mod dependencies
@@ -1051,19 +1083,55 @@ public final class Commands {
             }
         }
 
+        com.osiris.autoplug.client.safety.UpdateSnapshotManager snapMgr = null;
+        com.osiris.autoplug.client.safety.UpdateSnapshotManager.SnapshotManifest snapMan = null;
+        if (com.osiris.autoplug.client.safety.UpdateSnapshotManager.isEnabledInConfig()) {
+            try {
+                snapMgr = com.osiris.autoplug.client.safety.UpdateSnapshotManager.fromConfig();
+                snapMan = snapMgr.beginSnapshot("ManualPluginUpdate");
+            } catch (Exception e) {
+                AL.warn("[Safety] Failed to initialize snapshot for .mupdate: " + e.getMessage());
+            }
+        }
+
         int applied = 0;
+        List<String> appliedLabels = new ArrayList<>();
         for (MinecraftPlugin dlPl : downloaded) {
             if (dlPl.getName() == null) continue;
             File src = new File(dlPl.getInstallationPath());
             if (!src.isFile()) continue;
-            MinecraftPlugin old = existingByName.get(dlPl.getName().toLowerCase(java.util.Locale.ROOT));
-            if (old != null) {
-                File oldFile = new File(old.getInstallationPath());
-                if (oldFile.isFile()) oldFile.delete();
+            com.osiris.autoplug.client.safety.SupplyChainSecurityGate.GateResult sec =
+                    com.osiris.autoplug.client.safety.SupplyChainSecurityGate.inspectFromConfig(src, dlPl.getName(), null);
+            if (!sec.allowed) {
+                AL.warn("[Safety] Skipped manual update for '" + dlPl.getName() + "': " + sec.summary);
+                continue;
             }
+            MinecraftPlugin old = existingByName.get(dlPl.getName().toLowerCase(java.util.Locale.ROOT));
+            File oldFile = (old != null) ? new File(old.getInstallationPath()) : null;
             File dest = new File(pluginsDir, src.getName());
+            if (snapMgr != null && snapMan != null) {
+                try {
+                    snapMgr.captureBeforeReplace(snapMan, "PLUGIN", dlPl.getName(),
+                            old != null ? old.getVersion() : null, dlPl.getVersion(), oldFile, dest);
+                } catch (Exception e) {
+                    AL.warn("[Safety] Failed to snapshot '" + dlPl.getName() + "' before .mupdate: " + e.getMessage());
+                }
+            }
+            if (oldFile != null && oldFile.isFile()) oldFile.delete();
             Files.move(src.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             applied++;
+            appliedLabels.add("Plugin:" + dlPl.getName() + (dlPl.getVersion() != null ? " " + dlPl.getVersion() : ""));
+        }
+        if (snapMgr != null && snapMan != null) {
+            snapMgr.finalizeSnapshot(snapMan);
+            if (applied > 0 && !snapMan.entries.isEmpty()) {
+                com.osiris.autoplug.client.safety.PostUpdateHealthMonitor.armForSnapshot(snapMan.id);
+            }
+        }
+        if (applied > 0) {
+            com.osiris.autoplug.client.safety.LockfileManager.autoUpdateIfEnabled();
+            com.osiris.autoplug.client.safety.FileIntegrityMonitor.refreshBaselineIfEnabled();
+            com.osiris.autoplug.client.safety.ConfigGitTracker.recordPreUpdateBaselineIfEnabled("ManualPluginUpdate", appliedLabels);
         }
         return applied;
     }
@@ -1102,6 +1170,307 @@ public final class Commands {
                     AL.info("    [" + f.severity + "] " + f.description + " (" + String.join(", ", f.classes) + ")");
                 }
             }
+        }
+    }
+
+    private static void handleRollbackCommand(String command) throws Exception {
+        String arg = command.equals(".rollback") ? "list" : command.substring(".rollback".length()).trim();
+        com.osiris.autoplug.client.safety.UpdateSnapshotManager mgr =
+                com.osiris.autoplug.client.safety.UpdateSnapshotManager.fromConfig();
+        if (arg.isEmpty() || arg.equalsIgnoreCase("list")) {
+            List<com.osiris.autoplug.client.safety.UpdateSnapshotManager.SnapshotManifest> snaps = mgr.listSnapshots();
+            if (snaps.isEmpty()) {
+                AL.info("No update snapshots found. Enable 'safety.snapshots.enable: true' in ./autoplug/safety.yml.");
+                return;
+            }
+            AL.info("Available pre-update snapshots (" + snaps.size() + "):");
+            for (com.osiris.autoplug.client.safety.UpdateSnapshotManager.SnapshotManifest m : snaps) {
+                AL.info("  " + m.id + " | status=" + m.healthStatus + " | reason=" + m.reason
+                        + " | artifacts=" + m.entries.size());
+            }
+            return;
+        }
+        if (Server.isRunning()) {
+            AL.info("Stopping server before applying rollback...");
+            Server.stop();
+        }
+        com.osiris.autoplug.client.safety.UpdateSnapshotManager.RollbackResult res =
+                arg.equalsIgnoreCase("latest") ? mgr.rollbackLatest() : mgr.rollback(arg);
+        if (res.success) {
+            AL.info("[Rollback] " + res.message);
+            com.osiris.autoplug.client.safety.LockfileManager.autoUpdateIfEnabled();
+            com.osiris.autoplug.client.safety.FileIntegrityMonitor.refreshBaselineIfEnabled();
+        } else {
+            AL.warn("[Rollback] " + res.message);
+        }
+    }
+
+    private static void handleLockfileCommand(String command) throws Exception {
+        String arg = command.equals(".lockfile") ? "show" : command.substring(".lockfile".length()).trim().toLowerCase(java.util.Locale.ROOT);
+        File lockFile = com.osiris.autoplug.client.safety.LockfileManager.resolveLockfilePath();
+        UpdaterConfig uc = new UpdaterConfig();
+        File pluginsDir = FileManager.convertRelativeToAbsolutePath(uc.plugins_updater_path.asString());
+        File modsDir = FileManager.convertRelativeToAbsolutePath(uc.mods_updater_path.asString());
+        File serverJar = new com.osiris.autoplug.client.utils.UtilsJar().determineServerJar();
+
+        if (arg.equals("generate") || arg.equals("gen") || arg.equals("capture")) {
+            com.osiris.autoplug.client.safety.LockfileManager.LockfileData data =
+                    com.osiris.autoplug.client.safety.LockfileManager.captureAndWrite(
+                            serverJar, pluginsDir, modsDir,
+                            uc.server_software.asString(), uc.server_updater_version.asString(), lockFile);
+            AL.info("[Lockfile] Generated " + lockFile.getAbsolutePath()
+                    + " (plugins=" + data.plugins.size() + ", mods=" + data.mods.size() + ").");
+        } else if (arg.equals("verify") || arg.equals("check")) {
+            com.osiris.autoplug.client.safety.LockfileManager.LockfileData expected =
+                    com.osiris.autoplug.client.safety.LockfileManager.read(lockFile);
+            if (expected == null) {
+                AL.warn("[Lockfile] No lockfile found at " + lockFile.getAbsolutePath() + ". Run '.lockfile generate' first.");
+                return;
+            }
+            com.osiris.autoplug.client.safety.LockfileManager.LockfileData actual =
+                    com.osiris.autoplug.client.safety.LockfileManager.capture(
+                            serverJar, pluginsDir, modsDir,
+                            uc.server_software.asString(), uc.server_updater_version.asString());
+            com.osiris.autoplug.client.safety.LockfileManager.VerificationReport rep =
+                    com.osiris.autoplug.client.safety.LockfileManager.verify(expected, actual);
+            if (rep.isClean()) {
+                AL.info("[Lockfile] OK — all " + rep.matchedCount + " tracked artifact(s) match lockfile SHA-256 checksums.");
+            } else {
+                AL.warn("[Lockfile] DRIFT DETECTED (matched=" + rep.matchedCount
+                        + ", drifted=" + rep.drifted.size() + ", missing=" + rep.missing.size()
+                        + ", extra=" + rep.extra.size() + "):");
+                for (String s : rep.drifted) AL.warn("  ~ DRIFTED: " + s);
+                for (String s : rep.missing) AL.warn("  - MISSING: " + s);
+                for (String s : rep.extra) AL.warn("  + EXTRA: " + s);
+            }
+        } else if (arg.equals("show")) {
+            com.osiris.autoplug.client.safety.LockfileManager.LockfileData data =
+                    com.osiris.autoplug.client.safety.LockfileManager.read(lockFile);
+            if (data == null) {
+                AL.info("No lockfile at " + lockFile.getAbsolutePath() + ". Use '.lockfile generate' to create one.");
+                return;
+            }
+            AL.info("Lockfile: " + lockFile.getAbsolutePath());
+            AL.info("  Software=" + data.serverSoftware + " | MC=" + data.mcVersion + " | Java=" + data.javaVersion);
+            AL.info("  Plugins=" + data.plugins.size() + " | Mods=" + data.mods.size());
+        } else {
+            AL.info("Usage: .lockfile generate | verify | show");
+        }
+    }
+
+    private static void handleStagingCommand(String command) throws Exception {
+        String arg = command.equals(".staging") ? "test" : command.substring(".staging".length()).trim().toLowerCase(java.util.Locale.ROOT);
+        if (!arg.equals("test")) {
+            AL.info("Usage: .staging test");
+            return;
+        }
+        com.osiris.autoplug.client.safety.StagingManager.StagingOptions opts =
+                com.osiris.autoplug.client.safety.StagingManager.StagingOptions.fromConfig();
+        java.util.Set<String> baseline = opts.baselineLogDiff
+                ? com.osiris.autoplug.client.safety.StagingManager.extractBaselineErrorSignatures(GD.WORKING_DIR)
+                : java.util.Collections.emptySet();
+        com.osiris.autoplug.client.safety.StagingManager.StagingRunResult res =
+                com.osiris.autoplug.client.safety.StagingManager.runStaging(
+                        GD.WORKING_DIR, java.util.Collections.emptyList(), opts, baseline);
+        if (res.passed) {
+            AL.info("[Staging] PASSED — ephemeral server booted cleanly with 0 new errors.");
+        } else {
+            AL.warn("[Staging] FAILED — ready=" + res.readySeen + ", timedOut=" + res.timedOut
+                    + ", exitCode=" + res.exitCode + ", newErrors=" + res.newErrors.size());
+            if (res.savedLogFile != null) {
+                AL.warn("[Staging] Diagnostic log saved to: " + res.savedLogFile.getAbsolutePath());
+            }
+        }
+    }
+
+    private static void handleSafetyCommand(String command) throws Exception {
+        String arg = command.equals(".safety") ? "status" : command.substring(".safety".length()).trim().toLowerCase(java.util.Locale.ROOT);
+        com.osiris.autoplug.client.configs.SafetyConfig cfg = new com.osiris.autoplug.client.configs.SafetyConfig();
+        if (arg.equals("status")) {
+            AL.info("Pro-Admin Safety Suite (./autoplug/safety.yml — all features opt-in):");
+            AL.info("  staging.enable = " + cfg.staging_enable.asBoolean());
+            AL.info("  snapshots.enable = " + cfg.snapshots_enable.asBoolean()
+                    + " | auto-rollback.enable = " + cfg.auto_rollback_enable.asBoolean());
+            AL.info("  release-maturity.enable = " + cfg.release_maturity_enable.asBoolean()
+                    + " (min-age=" + cfg.release_maturity_min_age_hours.asInt() + "h)");
+            AL.info("  supply-chain.verify-hashes = " + cfg.verify_hashes_enable.asBoolean()
+                    + " | malware-scan = " + cfg.malware_scan_enable.asBoolean()
+                    + " | fim = " + cfg.fim_enable.asBoolean() + " (running=" + com.osiris.autoplug.client.safety.FileIntegrityMonitor.isRunning() + ")");
+            AL.info("  lockfile.enable = " + cfg.lockfile_enable.asBoolean());
+            AL.info("  watchdog.safe-stop = " + cfg.safe_stop_enable.asBoolean()
+                    + " | freeze-watchdog = " + cfg.watchdog_enable.asBoolean() + " (running=" + com.osiris.autoplug.client.safety.ServerWatchdog.isRunning() + ")");
+            AL.info("  backup.verify-integrity = " + cfg.backup_verify_enable.asBoolean()
+                    + " | encryption = " + cfg.backup_encryption_enable.asBoolean());
+            AL.info("  config-git.enable = " + cfg.config_git_enable.asBoolean()
+                    + " | report-after-boot = " + cfg.config_git_report_after_boot.asBoolean());
+        } else if (arg.equals("fim baseline")) {
+            Map<String, String> hashes = com.osiris.autoplug.client.safety.FileIntegrityMonitor.refreshBaseline();
+            AL.info("[FIM] Baseline refreshed (" + hashes.size() + " monitored file(s)).");
+        } else if (arg.equals("fim check")) {
+            com.osiris.autoplug.client.safety.FileIntegrityMonitor.FimCheckResult res =
+                    com.osiris.autoplug.client.safety.FileIntegrityMonitor.checkNow();
+            if (res == null) {
+                AL.warn("[FIM] No baseline found. Run '.safety fim baseline' first.");
+            } else if (res.isClean()) {
+                AL.info("[FIM] OK — all " + res.monitoredFiles + " monitored file(s) match baseline.");
+            } else {
+                com.osiris.autoplug.client.safety.FileIntegrityMonitor.logAlerts(res);
+            }
+        } else if (arg.equals("dump")) {
+            Process proc = Server.getProcess();
+            if (proc == null || !proc.isAlive()) {
+                AL.warn("[Safety] Cannot capture thread dump: server is not running.");
+                return;
+            }
+            File dump = com.osiris.autoplug.client.safety.ServerWatchdog.captureThreadDump(
+                    proc.pid(), new File(GD.WORKING_DIR, "autoplug/logs/thread-dumps"));
+            if (dump != null) {
+                AL.info("[Safety] Thread dump saved to: " + dump.getAbsolutePath());
+            } else {
+                AL.warn("[Safety] Failed to capture thread dump (ensure jcmd or jstack from a JDK is installed).");
+            }
+        } else {
+            AL.info("Usage: .safety status | fim check | fim baseline | dump");
+        }
+    }
+
+    private static void handleBackupDecryptCommand(String command) throws Exception {
+        String rest = command.substring(".backup decrypt ".length()).trim();
+        if (rest.isEmpty()) {
+            AL.info("Usage: .backup decrypt <encrypted-file.apenc> [output.zip]");
+            return;
+        }
+        List<String> tokens = new com.osiris.autoplug.client.utils.UtilsString().splitBySpacesAndQuotes(rest);
+        String inArg = tokens.get(0).replace("\"", "");
+        File inFile = new File(inArg).isAbsolute() ? new File(inArg) : FileManager.convertRelativeToAbsolutePath(inArg);
+        File outFile;
+        if (tokens.size() >= 2) {
+            String outArg = tokens.get(1).replace("\"", "");
+            outFile = new File(outArg).isAbsolute() ? new File(outArg) : FileManager.convertRelativeToAbsolutePath(outArg);
+        } else {
+            String name = inFile.getName();
+            if (name.endsWith(com.osiris.autoplug.client.safety.BackupSafetyService.ENCRYPTED_EXTENSION)) {
+                name = name.substring(0, name.length() - com.osiris.autoplug.client.safety.BackupSafetyService.ENCRYPTED_EXTENSION.length());
+            } else {
+                name = name + ".decrypted";
+            }
+            outFile = new File(inFile.getParentFile(), name);
+        }
+        String pass = new com.osiris.autoplug.client.configs.SafetyConfig().backup_encryption_passphrase.asString();
+        if (pass == null || pass.trim().isEmpty()) {
+            AL.warn("[BackupCrypto] Set safety.backup.encryption.passphrase in ./autoplug/safety.yml before decrypting.");
+            return;
+        }
+        com.osiris.autoplug.client.safety.BackupSafetyService.decryptFile(inFile, outFile, pass.toCharArray());
+        AL.info("[BackupCrypto] Successfully decrypted to: " + outFile.getAbsolutePath());
+    }
+
+    private static void handleConfigGitCommand(String command) throws Exception {
+        String rest = command.equals(".config") ? "status" : command.substring(".config".length()).trim();
+        String lower = rest.toLowerCase(java.util.Locale.ROOT);
+        com.osiris.autoplug.client.safety.ConfigGitTracker.ConfigOptions opts =
+                com.osiris.autoplug.client.safety.ConfigGitTracker.ConfigOptions.fromConfig(GD.WORKING_DIR);
+
+        if (lower.equals("status")) {
+            List<com.osiris.autoplug.client.safety.ConfigGitTracker.CommitSummary> history =
+                    com.osiris.autoplug.client.safety.ConfigGitTracker.listHistory(opts.repoDir, 1);
+            AL.info("[ConfigGit] Embedded Git Config Tracker (auto-track=" + opts.enable
+                    + ", repo=" + opts.repoDir.getAbsolutePath() + "):");
+            if (history.isEmpty()) {
+                AL.info("  No commits yet. Enable 'safety.config-git.enable: true' in ./autoplug/safety.yml or run '.config commit'.");
+                return;
+            }
+            com.osiris.autoplug.client.safety.ConfigGitTracker.CommitSummary latest = history.get(0);
+            AL.info("  HEAD: " + latest.shortId + " (" + latest.changedFileCount + " file(s)) — " + latest.message);
+            com.osiris.autoplug.client.safety.ConfigGitTracker.DiffReport working =
+                    com.osiris.autoplug.client.safety.ConfigGitTracker.inspectWorkingDiff(GD.WORKING_DIR, opts);
+            if (!working.hasChanges()) {
+                AL.info("  Working configs: clean (no changes since " + latest.shortId + ").");
+            } else {
+                AL.info("  Modified configs since " + latest.shortId + " (" + working.fileChanges.size() + " file(s)):");
+                for (com.osiris.autoplug.client.safety.ConfigGitTracker.FileChange fc : working.fileChanges) {
+                    String ks = com.osiris.autoplug.client.safety.ConfigGitTracker.formatKeySummary(fc);
+                    AL.info("    " + fc.changeType + " " + fc.path + " (+" + fc.addedLines + " / -" + fc.removedLines + ")"
+                            + (ks.isEmpty() ? "" : " [" + ks + "]"));
+                }
+            }
+        } else if (lower.equals("history") || lower.startsWith("history ") || lower.equals("log") || lower.startsWith("log ")) {
+            int limit = 15;
+            String[] parts = rest.split("\\s+");
+            if (parts.length >= 2) {
+                try {
+                    limit = Math.max(1, Math.min(100, Integer.parseInt(parts[1])));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            List<com.osiris.autoplug.client.safety.ConfigGitTracker.CommitSummary> history =
+                    com.osiris.autoplug.client.safety.ConfigGitTracker.listHistory(opts.repoDir, limit);
+            if (history.isEmpty()) {
+                AL.info("[ConfigGit] No config commits found. Run '.config commit' to create the initial baseline.");
+                return;
+            }
+            java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
+            AL.info("[ConfigGit] Config commit history (" + history.size() + "):");
+            for (com.osiris.autoplug.client.safety.ConfigGitTracker.CommitSummary c : history) {
+                AL.info("  " + c.shortId + " | " + fmt.format(new java.util.Date(c.timestampMs))
+                        + " | " + c.changedFileCount + " file(s) | " + c.message);
+            }
+        } else if (lower.equals("diff") || lower.startsWith("diff ")) {
+            String ref = rest.length() > 4 ? rest.substring(4).trim() : "";
+            com.osiris.autoplug.client.safety.ConfigGitTracker.DiffReport report = ref.isEmpty()
+                    ? com.osiris.autoplug.client.safety.ConfigGitTracker.inspectWorkingDiff(GD.WORKING_DIR, opts)
+                    : com.osiris.autoplug.client.safety.ConfigGitTracker.inspectCommitDiff(opts.repoDir, ref);
+            if (report == null) {
+                AL.warn("[ConfigGit] Commit or repository not found for ref '" + ref + "'.");
+                return;
+            }
+            if (!report.hasChanges()) {
+                AL.info("[ConfigGit] No configuration differences found" + (ref.isEmpty() ? " against HEAD." : " in " + ref + "."));
+                return;
+            }
+            AL.info("[ConfigGit] Diff (" + (report.shortCommitId != null ? report.shortCommitId : "working-tree")
+                    + ", " + report.fileChanges.size() + " file(s)):");
+            for (com.osiris.autoplug.client.safety.ConfigGitTracker.FileChange fc : report.fileChanges) {
+                String ks = com.osiris.autoplug.client.safety.ConfigGitTracker.formatKeySummary(fc);
+                AL.info("  " + fc.changeType + " " + fc.path + " (+" + fc.addedLines + " / -" + fc.removedLines + ")"
+                        + (ks.isEmpty() ? "" : " [" + ks + "]"));
+            }
+            for (String line : report.redactedUnifiedDiff.replace("\r\n", "\n").split("\n")) {
+                AL.info("  " + line);
+            }
+        } else if (lower.equals("commit") || lower.startsWith("commit ")) {
+            String msg = rest.length() > 6 ? rest.substring(6).trim() : "";
+            if (msg.isEmpty()) msg = "Manual config snapshot";
+            com.osiris.autoplug.client.safety.ConfigGitTracker.DiffReport report =
+                    com.osiris.autoplug.client.safety.ConfigGitTracker.captureSnapshot(GD.WORKING_DIR, opts, msg);
+            if (!report.committed) {
+                AL.info("[ConfigGit] Nothing to commit — tracked configs are clean"
+                        + (report.shortCommitId != null ? " (HEAD: " + report.shortCommitId + ")." : "."));
+            } else {
+                AL.info("[ConfigGit] Committed " + report.shortCommitId + " (" + report.fileChanges.size()
+                        + " changed file(s)): " + msg);
+            }
+        } else if (lower.startsWith("restore ")) {
+            String argsStr = rest.substring("restore ".length()).trim();
+            List<String> tokens = new com.osiris.autoplug.client.utils.UtilsString().splitBySpacesAndQuotes(argsStr);
+            if (tokens.isEmpty()) {
+                AL.info("Usage: .config restore <commit-id> [relative/path/to/config.yml]");
+                return;
+            }
+            String commitRef = tokens.get(0).replace("\"", "");
+            String relPath = tokens.size() >= 2 ? tokens.get(1).replace("\"", "") : null;
+            com.osiris.autoplug.client.safety.ConfigGitTracker.RestoreResult res =
+                    com.osiris.autoplug.client.safety.ConfigGitTracker.restoreFromCommit(GD.WORKING_DIR, opts, commitRef, relPath);
+            if (res.success) {
+                AL.info("[ConfigGit] " + res.message);
+                for (String f : res.restoredFiles) {
+                    AL.info("  restored: " + f);
+                }
+            } else {
+                AL.warn("[ConfigGit] " + res.message);
+            }
+        } else {
+            AL.info("Usage: .config status | diff [commit] | history [limit] | commit [message] | restore <commit> [file]");
         }
     }
 
