@@ -11,6 +11,7 @@ package com.osiris.autoplug.client.tasks.updater.self;
 import com.google.gson.JsonObject;
 import com.osiris.autoplug.client.SelfInstaller;
 import com.osiris.autoplug.client.Server;
+import com.osiris.autoplug.client.SingleInstanceLock;
 import com.osiris.autoplug.client.configs.UpdaterConfig;
 import com.osiris.autoplug.client.managers.FileManager;
 import com.osiris.autoplug.client.tasks.updater.TaskDownload;
@@ -203,6 +204,7 @@ public class TaskSelfUpdater extends BThread {
                         Files.copy(cache_dest.toPath(), currentJarFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
                         setStatus("AutoPlug update was installed successfully (" + currentVersion + " -> " + version + ")! Handing restart over to panel...");
                         finish(true);
+                        SingleInstanceLock.releaseCurrent();
                         System.exit(restartAction == RestartAction.PANEL_IN_PLACE_EXIT_NON_ZERO ? 1 : 0);
                         return;
                     }
@@ -213,6 +215,7 @@ public class TaskSelfUpdater extends BThread {
                             StandardCopyOption.REPLACE_EXISTING);
                     // Start that newly downloaded AutoPlug-Client.jar in the downloads dir.
                     // That jar detects, that its started inside of the downloads dir and installs the AutoPlug-Client-Copy.jar and starts it
+                    SingleInstanceLock.releaseCurrent();
                     new SelfInstaller().startJarFromPath(cache_dest, cache_dest.getParentFile());
                     System.exit(0);
                     finish(true);

@@ -106,6 +106,11 @@ public class SystemChecker {
             }
 
             try {
+                if (Main.CON != null) Main.CON.close();
+            } catch (Exception ignored) {
+            }
+
+            try {
                 com.osiris.autoplug.client.tasks.CustomTasksRunner.runHook(
                         com.osiris.autoplug.client.tasks.CustomTasksRunner.Hook.POST_AP_SHUTDOWN);
             } catch (Exception ignored) {
@@ -123,6 +128,12 @@ public class SystemChecker {
                 System.err.println("Error during shutdown, related to the AutoPlug-Logger!");
                 e.printStackTrace();
                 System.err.println("Error during shutdown, related to the AutoPlug-Logger!");
+            }
+
+            // Release directory lock last, after server stop & logging have finished
+            try {
+                SingleInstanceLock.releaseCurrent();
+            } catch (Exception ignored) {
             }
         }, "Shutdown-Thread"));
     }

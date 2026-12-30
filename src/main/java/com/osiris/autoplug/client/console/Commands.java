@@ -241,7 +241,16 @@ public final class Commands {
                     new BeforeServerStartupTasks();
                     return true;
                 } else if (command.equals(".con info") || command.equals(".ci")) {
-                    AL.info("Main connection: connected=" + Main.CON.isConnected() + " user/staff active=" + Main.CON.isUserActive.get());
+                    String conflictInfo = Main.CON.isDuplicateClientSuspected()
+                            ? " DUPLICATE_CLIENT_SUSPECTED(streak=" + Main.CON.getConsecutiveShortLivedDisconnects()
+                                + ", rDelay=" + Main.CON.currentReconnectDelay + "ms)"
+                            : (Main.CON.getConsecutiveShortLivedDisconnects() > 0
+                                ? " rapidDrops=" + Main.CON.getConsecutiveShortLivedDisconnects() : "");
+                    com.osiris.autoplug.client.SingleInstanceLock activeLock = com.osiris.autoplug.client.SingleInstanceLock.getCurrent();
+                    String lockInfo = activeLock != null && activeLock.isHeld()
+                            ? " instanceLock=PID:" + activeLock.getPid()
+                            : "";
+                    AL.info("Main connection: connected=" + Main.CON.isConnected() + " user/staff active=" + Main.CON.isUserActive.get() + conflictInfo + lockInfo);
                     AL.info(Main.CON.CON_PUBLIC_DETAILS.toString());
                     AL.info(Main.CON.CON_PRIVATE_DETAILS.toString());
                     AL.info(Main.CON.CON_CONSOLE_SEND.toString());

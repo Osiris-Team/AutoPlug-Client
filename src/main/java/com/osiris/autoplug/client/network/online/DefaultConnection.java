@@ -1,5 +1,6 @@
 package com.osiris.autoplug.client.network.online;
 
+import com.osiris.autoplug.client.SingleInstanceLock;
 import com.osiris.autoplug.client.configs.GeneralConfig;
 import com.osiris.autoplug.client.configs.SystemConfig;
 import com.osiris.autoplug.client.utils.GD;
@@ -21,8 +22,11 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 public abstract class DefaultConnection implements AutoCloseable {
     public static boolean DEBUG = false;
@@ -87,17 +91,31 @@ public abstract class DefaultConnection implements AutoCloseable {
         // Subclasses can install protocol handlers before authentication completes.
     }
 
+    /** Grace wait (ms) on first server errorCode=2 before retrying once, allowing a half-open zombie session to clear. */
+    protected long duplicateKeyRetryWaitMs = 10_500L;
+
     public synchronized boolean open() throws Exception {
         safeDebug("open()");
-        try {
-            _open(0);
-        } catch (Exception e) {
-            if (errorCode == 2) {
-                safeDebug("Server reports duplicate key. Waiting 10s for old session to clear...");
-                Thread.sleep(10000);
+        _open(0);
+        if (errorCode == 2) {
+            // First errorCode=2 could be our own half-open zombie socket after a sudden network drop:
+            // wait once past the server's 10s pong-liveness window before declaring a live duplicate conflict.
+            if (!duplicateClientSuspected.get() && duplicateKeyRetryWaitMs > 0L) {
+                safeWarn("AutoPlug-Web reports another client with this server key is already connected (errorCode=2). "
+                        + "Waiting " + Math.max(1L, duplicateKeyRetryWaitMs / 1000L)
+                        + "s in case a previous session is still timing out...", null);
+                Thread.sleep(duplicateKeyRetryWaitMs);
                 _open(0);
-            } else {
-                throw e;
+            }
+            if (errorCode == 2) {
+                duplicateClientSuspected.set(true);
+                if (currentReconnectDelay < additionalReconnectDelay) {
+                    currentReconnectDelay = Math.min(maxReconnectDelay, Math.max(initalReconnectDelay, additionalReconnectDelay));
+                }
+                Channel rejectedCh = this.channel;
+                if (rejectedCh != null && rejectedCh.isActive()) {
+                    try { rejectedCh.close(); } catch (Exception ignored) {}
+                }
             }
         }
         throwError();
@@ -108,10 +126,103 @@ public abstract class DefaultConnection implements AutoCloseable {
     public int additionalReconnectDelay = 30000;
     public int maxReconnectDelay = 60000;
     public int currentReconnectDelay = initalReconnectDelay;
+
+    /** Minimum authenticated lifetime before a session counts as stable (> maxReconnectDelay + grace + jitter). */
+    protected long stableConnectionThresholdMs = 90_000L;
+    /** Consecutive short-lived authenticated drops before diagnosing a duplicate client sharing the same server key. */
+    protected int rapidDisconnectConflictThreshold = 3;
+    /** Enabled on permanent connections (ConMain) to detect & back off duplicate-key kick loops. */
+    protected boolean enableDuplicateConflictBackoff = false;
+    /** Random jitter bound (ms) added during duplicate-client backoff so competing clients break lockstep. */
+    protected int duplicateConflictJitterMaxMs = 5000;
+
+    private final AtomicLong lastAuthenticatedAtMs = new AtomicLong(0L);
+    private final AtomicInteger consecutiveShortLivedDisconnects = new AtomicInteger(0);
+    private final AtomicBoolean duplicateClientSuspected = new AtomicBoolean(false);
+
     protected int getNewReconnectDelay() {
         int delay = currentReconnectDelay;
         currentReconnectDelay = Math.min(maxReconnectDelay, currentReconnectDelay + additionalReconnectDelay); // For next time
+        if (duplicateClientSuspected.get() && duplicateConflictJitterMaxMs > 0) {
+            delay += ThreadLocalRandom.current().nextInt(duplicateConflictJitterMaxMs + 1);
+        }
         return delay;
+    }
+
+    public boolean isDuplicateClientSuspected() {
+        checkConnectionStabilized();
+        return duplicateClientSuspected.get();
+    }
+
+    public int getConsecutiveShortLivedDisconnects() {
+        checkConnectionStabilized();
+        return consecutiveShortLivedDisconnects.get();
+    }
+
+    /**
+     * Checks whether the active authenticated connection has survived long enough to be considered stable,
+     * clearing any prior duplicate-client conflict state and restoring the fast initial reconnect delay.
+     */
+    public void checkConnectionStabilized() {
+        if (!isConnected()) return;
+        long connectedAt = lastAuthenticatedAtMs.get();
+        if (connectedAt <= 0L) return;
+        long livedMs = System.currentTimeMillis() - connectedAt;
+        if (livedMs < stableConnectionThresholdMs) return;
+
+        if (consecutiveShortLivedDisconnects.get() > 0 || duplicateClientSuspected.get()) {
+            boolean wasSuspected = duplicateClientSuspected.getAndSet(false);
+            consecutiveShortLivedDisconnects.set(0);
+            currentReconnectDelay = initalReconnectDelay;
+            if (wasSuspected) {
+                safeInfo(getClass().getSimpleName() + " connection stabilized (" + (livedMs / 1000L)
+                        + "s); previous duplicate-client conflict cleared.");
+            }
+        }
+    }
+
+    protected synchronized void onUnexpectedDisconnectAfterAuth() {
+        if (isClosing.get()) return;
+        // Atomically consume this session's auth timestamp so exceptionCaught + channelInactive never double-count.
+        long connectedAt = lastAuthenticatedAtMs.getAndSet(0L);
+        if (connectedAt <= 0L) return;
+
+        long livedMs = Math.max(0L, System.currentTimeMillis() - connectedAt);
+        if (livedMs >= stableConnectionThresholdMs) {
+            boolean wasSuspected = duplicateClientSuspected.getAndSet(false);
+            consecutiveShortLivedDisconnects.set(0);
+            currentReconnectDelay = initalReconnectDelay;
+            if (wasSuspected) {
+                safeDebug("Session remained stable for " + (livedMs / 1000L) + "s before disconnect; cleared duplicate-client conflict.");
+            }
+            return;
+        }
+
+        int streak = consecutiveShortLivedDisconnects.incrementAndGet();
+        if (!enableDuplicateConflictBackoff) return;
+
+        if (streak >= rapidDisconnectConflictThreshold) {
+            duplicateClientSuspected.set(true);
+            if (currentReconnectDelay < additionalReconnectDelay) {
+                currentReconnectDelay = Math.min(maxReconnectDelay, Math.max(initalReconnectDelay, additionalReconnectDelay));
+            }
+            final int nextDelaySec = Math.max(1, currentReconnectDelay / 1000);
+            final long livedSec = Math.max(1L, livedMs / 1000L);
+            final int reportedStreak = streak;
+            // Collect OS process list asynchronously so OSHI initialization never stalls the synchronized connection monitor
+            DefaultConnection.exec.submit(() -> {
+                String procReport = SingleInstanceLock.formatRunningAutoPlugProcesses();
+                safeWarn("POSSIBLE DUPLICATE AUTOPLUG-CLIENT DETECTED! "
+                        + getClass().getSimpleName() + " authenticated " + reportedStreak
+                        + " times in a row, but AutoPlug-Web closed the connection after only "
+                        + livedSec + "s. "
+                        + "Another AutoPlug-Client instance (in this folder, a copied folder, or on another machine) "
+                        + "is likely running with the SAME server key (autoplug/general.yml -> server.key). "
+                        + "Close the duplicate instance or use a unique server key. "
+                        + "Backing off reconnects (next attempt in ~" + nextDelaySec + "s)."
+                        + (procReport.isEmpty() ? "" : ("\n" + procReport)), null);
+            });
+        }
     }
 
     public volatile boolean isReconnectAllowed = true;
@@ -122,6 +233,14 @@ public abstract class DefaultConnection implements AutoCloseable {
         try {
             if (com.osiris.jlib.logger.LogFileWriter.BUFFERED_WRITER == null) return;
             AL.debug(this.getClass(), msg);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void safeInfo(String msg) {
+        try {
+            if (com.osiris.jlib.logger.LogFileWriter.BUFFERED_WRITER == null) return;
+            AL.info(msg);
         } catch (Throwable ignored) {
         }
     }
@@ -291,7 +410,10 @@ public abstract class DefaultConnection implements AutoCloseable {
                                         && authSucceeded.get()
                                         && !isClosing.get()
                                         && !handlingThrottle.get()) {
-                                    DefaultConnection.exec.submit(DefaultConnection.this::scheduleReconnect);
+                                    DefaultConnection.exec.submit(() -> {
+                                        onUnexpectedDisconnectAfterAuth();
+                                        scheduleReconnect();
+                                    });
                                 }
 
                                 super.channelInactive(ctx);
@@ -305,7 +427,10 @@ public abstract class DefaultConnection implements AutoCloseable {
                                         && authSucceeded.get()
                                         && !isClosing.get()
                                         && !handlingThrottle.get()) {
-                                    DefaultConnection.exec.submit(DefaultConnection.this::scheduleReconnect);
+                                    DefaultConnection.exec.submit(() -> {
+                                        onUnexpectedDisconnectAfterAuth();
+                                        scheduleReconnect();
+                                    });
                                 }
                                 ctx.close();
                             }
@@ -317,7 +442,15 @@ public abstract class DefaultConnection implements AutoCloseable {
             handlingThrottle.set(false);
             channel = b.connect(finalIp, finalPort).sync().channel();
             this.errorCode = authFuture.get(60, TimeUnit.SECONDS);
-            currentReconnectDelay = initalReconnectDelay; // Reset reconnect delay on success connect
+            if (this.errorCode == 0) {
+                lastAuthenticatedAtMs.set(System.currentTimeMillis());
+                if (consecutiveShortLivedDisconnects.get() == 0) {
+                    if (duplicateClientSuspected.getAndSet(false)) {
+                        safeInfo(getClass().getSimpleName() + " connected cleanly; previous duplicate-client conflict resolved.");
+                    }
+                    currentReconnectDelay = initalReconnectDelay; // Reset reconnect delay on success connect
+                }
+            }
         } catch (Exception e) {
             if (e.getMessage() != null && e.getMessage().contains("Throttled") && throttleAttempt < MAX_THROTTLE_RETRIES) {
                 handlingThrottle.set(true);
@@ -347,11 +480,35 @@ public abstract class DefaultConnection implements AutoCloseable {
     }
 
     private void throwError() throws Exception {
-        if (errorCode == 0) safeDebug("[CON_TYPE: " + conType + "] Authenticated server successfully!");
-        else if (errorCode == 1) throw new Exception("Authentication failed: No matching server key found!");
-        else if (errorCode == 2) throw new Exception("Authentication failed: Another client with this key is already connected!");
-        else if (errorCode == 3) throw new Exception("Authentication failed: Main-Con must be established first!");
-        else throw new Exception("Authentication failed with unknown error code: " + errorCode);
+        switch (errorCode) {
+            case 0:
+                safeDebug("[CON_TYPE: " + conType + "] Authenticated server successfully!");
+                break;
+            case 1:
+                throw new Exception("[CON_TYPE: " + conType + "] Authentication failed (code:1): No matching server key found! "
+                        + "Register your server at " + GD.OFFICIAL_WEBSITE
+                        + ", get your server-key and add it to /autoplug/general.yml. Enter '.con reload' to retry.");
+            case 2:
+                String procReport = SingleInstanceLock.formatRunningAutoPlugProcesses();
+                throw new Exception("[CON_TYPE: " + conType + "] Authentication failed (errorCode=2): "
+                        + "Another AutoPlug-Client with this server key (autoplug/general.yml -> server.key) "
+                        + "is already connected to AutoPlug-Web! Close that connection and restart AutoPlug."
+                        + (procReport.isEmpty() ? "" : ("\n" + procReport)));
+            case 3:
+                throw new Exception("[CON_TYPE: " + conType + "] Authentication failed (code:3): "
+                        + "Main-Con must be established first before secondary connections!");
+            case 4:
+                throw new Exception("[CON_TYPE: " + conType + "] Authentication failed (code:4): "
+                        + "Unknown connection type! Make sure that AutoPlug is up-to-date!");
+            case 5:
+                throw new Exception("[CON_TYPE: " + conType + "] Authentication failed (code:5): "
+                        + "No user account found for the provided server key!");
+            case 7:
+                throw new Exception("[CON_TYPE: " + conType + "] Authentication failed (code:7): "
+                        + "A severe error occurred at AutoPlug-Web. Please notify the developers!");
+            default:
+                throw new Exception("[CON_TYPE: " + conType + "] Authentication failed with unknown error code: " + errorCode);
+        }
     }
 
     public boolean isConnected() {
@@ -362,6 +519,10 @@ public abstract class DefaultConnection implements AutoCloseable {
     public synchronized void close() {
         safeDebug("close()");
         isClosing.set(true);
+        lastAuthenticatedAtMs.set(0L);
+        consecutiveShortLivedDisconnects.set(0);
+        duplicateClientSuspected.set(false);
+        currentReconnectDelay = initalReconnectDelay;
         Thread rt = reconnectThread;
         if (rt != null && rt != Thread.currentThread()) {
             try { rt.interrupt(); } catch (Exception ignored) {}
@@ -395,7 +556,8 @@ public abstract class DefaultConnection implements AutoCloseable {
                 " err=" + errorCode +
 
                 " rDelay=" + currentReconnectDelay +
-                " rThread=" + (reconnectThread != null ? reconnectThread.getState() : "null");
+                " rThread=" + (reconnectThread != null ? reconnectThread.getState() : "null") +
+                (duplicateClientSuspected.get() ? " duplicateConflict=true(streak=" + consecutiveShortLivedDisconnects.get() + ")" : "");
     }
 
     public static class AuthHandler extends ByteToMessageDecoder {

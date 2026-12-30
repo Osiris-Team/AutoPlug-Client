@@ -40,6 +40,7 @@ public class ConMain extends DefaultConnection {
         CON_PRIVATE_DETAILS.conMain = this;
         CON_FILE_MANAGER.conMain = this;
         this.isReconnectAllowedWhenUserIsOffline = true; // Since this is the main connection
+        this.enableDuplicateConflictBackoff = true; // Detect & back off duplicate-key kick loops
     }
 
     @Override
@@ -51,6 +52,7 @@ public class ConMain extends DefaultConnection {
             protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) {
                 boolean active = in.readBoolean();
                 isUserActive.set(active);
+                checkConnectionStabilized();
 
                 ByteBuf pong = ctx.alloc().buffer(1);
                 pong.writeBoolean(true);

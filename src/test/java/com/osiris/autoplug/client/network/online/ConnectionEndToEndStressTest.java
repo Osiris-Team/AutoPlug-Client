@@ -336,4 +336,253 @@ class ConnectionEndToEndStressTest {
             pool.shutdownNow();
         }
     }
+
+    @Test
+    void duplicateKeyCompetingClientsDetectedAndBackedOffThenClearedOnStabilization() throws Exception {
+        // Reproduces exact AutoPlug-Web ClientAuthenticator behavior:
+        // a new CON_TYPE=0 connection with the same key kicks/closes the previously active channel.
+        java.util.concurrent.atomic.AtomicReference<Channel> activeMain = new java.util.concurrent.atomic.AtomicReference<>();
+        behavior = (ch, key, conType) -> {
+            Channel previous = activeMain.getAndSet(ch);
+            if (previous != null && previous != ch && previous.isActive()) {
+                previous.close();
+            }
+            ByteBuf ack = ch.alloc().buffer(1);
+            ack.writeByte(0);
+            ch.writeAndFlush(ack);
+        };
+
+        TestTcpConnection clientA = newClient((byte) 0, "shared-key");
+        TestTcpConnection clientB = newClient((byte) 0, "shared-key");
+        for (TestTcpConnection c : new TestTcpConnection[]{clientA, clientB}) {
+            c.enableDuplicateConflictBackoff = true;
+            c.preReconnectGraceMs = 25L;
+            c.initalReconnectDelay = 30;
+            c.additionalReconnectDelay = 350;
+            c.maxReconnectDelay = 700;
+            c.duplicateConflictJitterMaxMs = 40;
+            c.rapidDisconnectConflictThreshold = 3;
+            c.stableConnectionThresholdMs = 950L; // > maxReconnectDelay + grace + jitter
+        }
+
+        try {
+            assertTrue(clientA.open());
+            Thread.sleep(60);
+            assertTrue(clientB.open()); // Kicks clientA, starting the tug-of-war!
+
+            // Wait up to 8s for conflict detection to trigger and escalate backoff
+            long deadline = System.currentTimeMillis() + 8000L;
+            while (System.currentTimeMillis() < deadline
+                    && (!clientA.isDuplicateClientSuspected() || !clientB.isDuplicateClientSuspected())) {
+                Thread.sleep(50);
+            }
+
+            assertTrue(clientA.isDuplicateClientSuspected(),
+                    "Client A must detect duplicate-key kick loop (streak=" + clientA.getConsecutiveShortLivedDisconnects() + ")");
+            assertTrue(clientB.isDuplicateClientSuspected(),
+                    "Client B must also detect duplicate-key kick loop (streak=" + clientB.getConsecutiveShortLivedDisconnects() + ")");
+            assertTrue(clientA.currentReconnectDelay >= clientA.additionalReconnectDelay,
+                    "Client A must escalate reconnect delay out of fast ping-pong loop");
+
+            // Now user closes duplicate Client B -> Client A must reconnect and automatically clear conflict once stable
+            clientB.close();
+
+            long stabilizeDeadline = System.currentTimeMillis() + 8000L;
+            while (System.currentTimeMillis() < stabilizeDeadline
+                    && (!clientA.isConnected() || clientA.isDuplicateClientSuspected())) {
+                Thread.sleep(60);
+            }
+
+            assertTrue(clientA.isConnected(), "Surviving Client A must stay connected after duplicate closes");
+            assertFalse(clientA.isDuplicateClientSuspected(),
+                    "Conflict flag must clear automatically once surviving client stays stable");
+            assertEquals(0, clientA.getConsecutiveShortLivedDisconnects());
+            assertEquals(clientA.initalReconnectDelay, clientA.currentReconnectDelay,
+                    "Fast initial reconnect delay must be restored once connection stabilizes");
+        } finally {
+            clientA.close();
+            clientB.close();
+        }
+    }
+
+    @Test
+    void singleTransientDropAfterConnectDoesNotFalsePositiveDuplicateConflict() throws Exception {
+        List<Channel> accepted = new CopyOnWriteArrayList<>();
+        CountDownLatch twoConnects = new CountDownLatch(2);
+        behavior = (ch, key, conType) -> {
+            accepted.add(ch);
+            ByteBuf ack = ch.alloc().buffer(1);
+            ack.writeByte(0);
+            ch.writeAndFlush(ack);
+            twoConnects.countDown();
+        };
+
+        TestTcpConnection client = newClient((byte) 0, "transient-key");
+        client.enableDuplicateConflictBackoff = true;
+        client.preReconnectGraceMs = 20L;
+        client.initalReconnectDelay = 30;
+        client.additionalReconnectDelay = 400;
+        client.rapidDisconnectConflictThreshold = 3;
+        client.stableConnectionThresholdMs = 500L;
+
+        try {
+            assertTrue(client.open());
+            accepted.get(0).close().sync(); // Single transient drop right after connect
+
+            assertTrue(twoConnects.await(3, TimeUnit.SECONDS), "Single drop must still reconnect fast");
+            assertFalse(client.isDuplicateClientSuspected(), "A single drop must never trigger duplicate-client alarm");
+
+            // Once it survives stableConnectionThresholdMs, streak resets to 0
+            Thread.sleep(650L);
+            assertEquals(0, client.getConsecutiveShortLivedDisconnects());
+            assertFalse(client.isDuplicateClientSuspected());
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    void secondaryConnectionDoesNotTriggerDuplicateConflictBackoff() throws Exception {
+        List<Channel> accepted = new CopyOnWriteArrayList<>();
+        CountDownLatch fourConnects = new CountDownLatch(4);
+        behavior = (ch, key, conType) -> {
+            accepted.add(ch);
+            ByteBuf ack = ch.alloc().buffer(1);
+            ack.writeByte(0);
+            ch.writeAndFlush(ack);
+            fourConnects.countDown();
+            if (accepted.size() < 4) {
+                ch.eventLoop().schedule(() -> ch.close(), 30, TimeUnit.MILLISECONDS);
+            }
+        };
+
+        TestTcpConnection secondary = newClient((byte) 2, "secondary-key");
+        // enableDuplicateConflictBackoff defaults to false for secondary connections
+        secondary.preReconnectGraceMs = 15L;
+        secondary.initalReconnectDelay = 20;
+        secondary.additionalReconnectDelay = 500;
+        secondary.rapidDisconnectConflictThreshold = 3;
+        secondary.stableConnectionThresholdMs = 5000L;
+
+        try {
+            assertTrue(secondary.open());
+            assertTrue(fourConnects.await(5, TimeUnit.SECONDS));
+            assertFalse(secondary.isDuplicateClientSuspected(),
+                    "Secondary connections must never falsely trigger duplicate-client conflict backoff");
+        } finally {
+            secondary.close();
+        }
+    }
+
+    @Test
+    void serverErrorCode2RetriesOnceForZombieRecoveryThenSucceedsCleanly() throws Exception {
+        AtomicInteger attempts = new AtomicInteger();
+        behavior = (ch, key, conType) -> {
+            int attempt = attempts.incrementAndGet();
+            ByteBuf resp = ch.alloc().buffer(1);
+            if (attempt == 1) {
+                // First attempt sees stale half-open zombie -> server returns Error Code 2
+                resp.writeByte(2);
+                ch.writeAndFlush(resp).addListener(ChannelFutureListener.CLOSE);
+            } else {
+                // Zombie timed out during grace wait -> second attempt succeeds with 0
+                resp.writeByte(0);
+                ch.writeAndFlush(resp);
+            }
+        };
+
+        TestTcpConnection client = newClient((byte) 0, "zombie-recovery-key");
+        client.enableDuplicateConflictBackoff = true;
+        client.duplicateKeyRetryWaitMs = 120L;
+        try {
+            assertTrue(client.open(), "open() must retry once on errorCode=2 and succeed once zombie clears");
+            assertEquals(2, attempts.get(), "Expected exactly 1 initial attempt + 1 built-in zombie-recovery retry");
+            assertTrue(client.isConnected());
+            assertFalse(client.isDuplicateClientSuspected(),
+                    "Successful recovery after transient errorCode=2 must not leave conflict flag set");
+            assertEquals(client.initalReconnectDelay, client.currentReconnectDelay);
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    void persistentServerErrorCode2MarksConflictBacksOffAndClearsOnceOtherClientDisconnects() throws Exception {
+        AtomicBoolean otherClientAlive = new AtomicBoolean(true);
+        AtomicInteger attempts = new AtomicInteger();
+        behavior = (ch, key, conType) -> {
+            attempts.incrementAndGet();
+            ByteBuf resp = ch.alloc().buffer(1);
+            if (otherClientAlive.get()) {
+                resp.writeByte(2);
+                ch.writeAndFlush(resp).addListener(ChannelFutureListener.CLOSE);
+            } else {
+                resp.writeByte(0);
+                ch.writeAndFlush(resp);
+            }
+        };
+
+        TestTcpConnection client = newClient((byte) 0, "live-dup-key");
+        client.enableDuplicateConflictBackoff = true;
+        client.duplicateKeyRetryWaitMs = 120L;
+        client.initalReconnectDelay = 30;
+        client.additionalReconnectDelay = 500;
+        client.maxReconnectDelay = 1000;
+
+        // Spawn a real dummy JVM whose command line contains "AutoPlug-Client" so the errorCode=2 process check
+        // is verified end-to-end regardless of workspace directory name or Surefire manifest classpath!
+        String javaBin = java.nio.file.Paths.get(System.getProperty("java.home"), "bin",
+                System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win") ? "java.exe" : "java").toString();
+        Process dummyOtherAutoPlug = new ProcessBuilder(
+                javaBin, "-Dautoplug.simulated=AutoPlug-Client.jar",
+                "-cp", System.getProperty("java.class.path"),
+                "com.osiris.autoplug.client.SingleInstanceIntegrationTest",
+                "dummy-autoplug", "."
+        ).redirectErrorStream(true).start();
+
+        try {
+            // Wait briefly for dummy process to start up so OS process table sees its command line
+            try (java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(dummyOtherAutoPlug.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                br.readLine();
+            }
+
+            // 1. Initial open(): tries twice (1 + 1 grace retry), still gets 2 -> throws clear error & backs off
+            Exception ex1 = assertThrows(Exception.class, client::open);
+            assertTrue(ex1.getMessage().contains("errorCode=2"), "Exception must cite errorCode=2: " + ex1.getMessage());
+            assertTrue(ex1.getMessage().contains("server.key"), "Exception must point to server.key: " + ex1.getMessage());
+            assertTrue(ex1.getMessage().contains("Running processes (")
+                            && ex1.getMessage().contains("pid: " + dummyOtherAutoPlug.pid())
+                            && ex1.getMessage().contains("unique server-key"),
+                    "errorCode=2 message must include live AutoPlug process listing with real PID "
+                            + dummyOtherAutoPlug.pid() + ": " + ex1.getMessage());
+            assertEquals(2, attempts.get());
+            assertTrue(client.isDuplicateClientSuspected(), "Persistent errorCode=2 must mark duplicateClientSuspected");
+            assertTrue(client.currentReconnectDelay >= client.additionalReconnectDelay,
+                    "Persistent errorCode=2 must escalate reconnect backoff delay");
+            assertFalse(client.isConnected(), "Rejected channel must be closed");
+
+            // 2. Subsequent retry while conflict is already suspected: fails fast (1 attempt, no extra grace sleep)
+            int beforeSecond = attempts.get();
+            Exception ex2 = assertThrows(Exception.class, client::open);
+            assertTrue(ex2.getMessage().contains("errorCode=2"));
+            assertEquals(beforeSecond + 1, attempts.get(),
+                    "Subsequent retries during known conflict must not perform redundant inner retry sleeps");
+
+            // 3. Other client stops -> next open() succeeds, clears conflict flag, and restores fast reconnect delay
+            otherClientAlive.set(false);
+            assertTrue(client.open(), "Client must connect cleanly once the duplicate client disconnects");
+            assertTrue(client.isConnected());
+            assertFalse(client.isDuplicateClientSuspected(),
+                    "Conflict flag must clear immediately once server accepts connection with code 0");
+            assertEquals(client.initalReconnectDelay, client.currentReconnectDelay,
+                    "Initial fast reconnect delay must be restored on clean connect");
+        } finally {
+            client.close();
+            if (dummyOtherAutoPlug.isAlive()) {
+                dummyOtherAutoPlug.destroyForcibly();
+                dummyOtherAutoPlug.waitFor(5, TimeUnit.SECONDS);
+            }
+        }
+    }
 }

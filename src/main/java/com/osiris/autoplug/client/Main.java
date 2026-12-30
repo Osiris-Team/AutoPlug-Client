@@ -135,6 +135,19 @@ public class Main {
                 return;
             }
 
+            if (!SingleInstanceLock.isBypassRequested(args)) {
+                SingleInstanceLock.AcquireResult lockResult = SingleInstanceLock.acquireCurrent(WORKING_DIR);
+                if (lockResult.isAlreadyRunning()) {
+                    System.err.print(SingleInstanceLock.formatAlreadyRunningBanner(WORKING_DIR.toPath(), lockResult));
+                    SingleInstanceLock.appendDuplicateLaunchLog(WORKING_DIR.toPath(), lockResult);
+                    SingleInstanceLock.pauseBrieflyIfExplorerLaunched();
+                    System.exit(2);
+                    return;
+                } else if (lockResult.status == SingleInstanceLock.Status.UNAVAILABLE && lockResult.errorMessage != null) {
+                    System.err.println("[AutoPlug] Warning: Could not acquire single-instance lock (" + lockResult.errorMessage + "). Continuing startup...");
+                }
+            }
+
             if (!args.contains("skipSystemCheck")) {
                 SystemChecker system = new SystemChecker();
                 system.checkReadWritePermissions();
@@ -204,6 +217,10 @@ public class Main {
             AL.debug(Main.class, "JAVA DIR: " + System.getProperty("java.home"));
             AL.debug(Main.class, "WORKING DIR: " + WORKING_DIR);
             AL.debug(Main.class, "TEST-MODE: " + GD.IS_TEST_MODE);
+            SingleInstanceLock activeLock = SingleInstanceLock.getCurrent();
+            if (activeLock != null) {
+                AL.debug(Main.class, "INSTANCE LOCK: " + activeLock.getLockFile() + " (PID " + activeLock.getPid() + ")");
+            }
         } catch (Exception e) {
             e.printStackTrace();
             System.err.println("There was a critical error that prevented AutoPlug from starting!");
