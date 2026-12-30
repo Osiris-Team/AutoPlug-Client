@@ -56,6 +56,7 @@ public class ConFileManager extends DefaultConnection {
         synchronized (DefaultConnection.CONFIG_IO_LOCK) {
             enabled = new WebConfig().file_manager.asBoolean();
         }
+        this.disabledInConfig = !enabled;
         if(DEBUG) AL.info("[FM CLIENT] open() called; enabled=" + enabled);
 
         if (!enabled) {

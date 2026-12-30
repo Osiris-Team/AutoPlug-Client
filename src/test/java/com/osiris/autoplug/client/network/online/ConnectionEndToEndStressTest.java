@@ -297,6 +297,11 @@ class ConnectionEndToEndStressTest {
             assertTrue(reconnected.await(5, TimeUnit.SECONDS),
                     "Client must automatically reconnect after mid-session drop");
             assertTrue(client.reconnectScheduleCount.get() >= 1);
+            // Allow the server's auth-ack byte 0 to arrive on the client over loopback TCP
+            long authDeadline = System.currentTimeMillis() + 2000L;
+            while (System.currentTimeMillis() < authDeadline && !client.isConnected()) {
+                Thread.sleep(10);
+            }
             assertTrue(client.isConnected());
         } finally {
             client.close();
@@ -583,6 +588,245 @@ class ConnectionEndToEndStressTest {
                 dummyOtherAutoPlug.destroyForcibly();
                 dummyOtherAutoPlug.waitFor(5, TimeUnit.SECONDS);
             }
+        }
+    }
+
+    @Test
+    void conMainSelfHealsHalfOpenStaleSecondaryWhenServerHeartbeatReportsOfflineAndSkipsDisabled() throws Exception {
+        AtomicInteger fmConnectCount = new AtomicInteger();
+        AtomicInteger sysConConnectCount = new AtomicInteger();
+        CountDownLatch fmReopened = new CountDownLatch(2);
+        java.util.concurrent.atomic.AtomicReference<Channel> serverMainCh = new java.util.concurrent.atomic.AtomicReference<>();
+
+        behavior = (ch, key, conType) -> {
+            ByteBuf ack = ch.alloc().buffer(1);
+            ack.writeByte(0);
+            ch.writeAndFlush(ack);
+            if (conType == 0) {
+                serverMainCh.set(ch);
+            } else if (conType == 5) {
+                fmConnectCount.incrementAndGet();
+                fmReopened.countDown();
+            } else if (conType == 7) {
+                sysConConnectCount.incrementAndGet();
+            }
+        };
+
+        // Replace FM and SysCon endpoint loading via direct open against loopback server using TestTcpConnection
+        TestTcpConnection fakeFm = newClient((byte) 5, "desync-key");
+        TestTcpConnection fakeDisabledSys = newClient((byte) 7, "desync-key");
+        fakeDisabledSys.disabledInConfig = true;
+        TestTcpConnection unused1 = newClient((byte) 1, "desync-key"); unused1.disabledInConfig = true;
+        TestTcpConnection unused2 = newClient((byte) 2, "desync-key"); unused2.disabledInConfig = true;
+        TestTcpConnection unused6 = newClient((byte) 6, "desync-key"); unused6.disabledInConfig = true;
+        TestTcpConnection unused8 = newClient((byte) 8, "desync-key"); unused8.disabledInConfig = true;
+        TestTcpConnection unused4 = newClient((byte) 4, "desync-key"); unused4.disabledInConfig = true;
+
+        // Isolated ConMain using loopback endpoint without touching disk configs
+        ConMain conMain = new ConMain() {
+            {
+                this.serverMissingConsecutiveThreshold = 2;
+                this.staleReopenAuthGraceMs = 50L;
+                this.forcedResyncCooldownMs = 150L;
+                this.periodicRecoveryIntervalMs = 60_000L;
+            }
+
+            @Override
+            DefaultConnection[] trackedSecondaryConnections() {
+                return new DefaultConnection[]{
+                        unused1, unused2, unused6, fakeFm, fakeDisabledSys, unused8, unused4
+                };
+            }
+
+            @Override
+            DefaultConnection[] tempSecondaryConnections() {
+                return new DefaultConnection[]{fakeFm};
+            }
+
+            @Override
+            protected EndpointConfig loadEndpointConfig() {
+                return new EndpointConfig("desync-key", "127.0.0.1", serverPort, false);
+            }
+
+            @Override
+            public boolean open() {
+                try {
+                    isUserActiveOld = false;
+                    isUserActive.set(false);
+                    closeTempCons();
+                    super.open();
+                    return true;
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+            }
+        };
+        fakeFm.conMain = conMain;
+        fakeDisabledSys.conMain = conMain;
+
+        try {
+            // 1. Open main + FM initially -> FM channel stays physically ACTIVE (simulating NAT-evicted zombie socket!)
+            assertTrue(conMain.open());
+            assertTrue(fakeFm.open());
+            fakeFm.mainSessionEpoch = conMain.getMainSessionEpoch(); // Matches current ConMain epoch so ONLY server heartbeat bitmask triggers resync!
+            Channel staleFmChannel = fakeFm.channel;
+            assertNotNull(staleFmChannel);
+            assertTrue(fakeFm.isConnected(), "Initial FM channel must be connected");
+            assertEquals(1, fmConnectCount.get());
+
+            // Prevent real disk-config secondary cons from opening during initial active=true transition
+            conMain.CON_CONSOLE_RECEIVE.disabledInConfig = true;
+            conMain.CON_CONSOLE_SEND.disabledInConfig = true;
+            conMain.CON_PRIVATE_DETAILS.disabledInConfig = true;
+            conMain.CON_SYSTEM_CONSOLE_SEND.disabledInConfig = true;
+            conMain.CON_SYSTEM_CONSOLE_RECEIVE.disabledInConfig = true;
+            conMain.CON_PUBLIC_DETAILS.disabledInConfig = true;
+            conMain.CON_FILE_MANAGER.disabledInConfig = true;
+
+            // Send active=true heartbeat with bitmask reporting FM + SysCon missing
+            Channel srvMain = serverMainCh.get();
+            assertNotNull(srvMain);
+            byte hbByte = (byte) (ConMain.HEARTBEAT_BITMASK_FLAG
+                    | ConMain.MISSING_FILE_MANAGER
+                    | ConMain.MISSING_SYSTEM_CONSOLE);
+            ByteBuf hb1 = srvMain.alloc().buffer(1);
+            hb1.writeByte(hbByte);
+            srvMain.writeAndFlush(hb1).sync();
+
+            // Wait for ConMain decoder to process first active heartbeat + let staleReopenAuthGraceMs (50ms) pass
+            long waitDeadline = System.currentTimeMillis() + 3000L;
+            while (System.currentTimeMillis() < waitDeadline && !conMain.isUserActive.get()) {
+                Thread.sleep(20);
+            }
+            assertTrue(conMain.isUserActive.get(), "Bitmask byte 0x98 must activate isUserActive");
+            assertEquals(ConMain.MISSING_FILE_MANAGER | ConMain.MISSING_SYSTEM_CONSOLE, conMain.lastServerMissingMask);
+            Thread.sleep(80);
+
+            // Send 2 consecutive heartbeats reporting FM + SysCon OFFLINE on server while fakeFm is STILL locally chActive!
+            // ConMain's real heartbeat decoder -> reconcileServerMissingMask MUST detect the half-open desync and self-heal fakeFm!
+            for (int i = 0; i < 2; i++) {
+                ByteBuf hb = srvMain.alloc().buffer(1);
+                hb.writeByte(hbByte);
+                srvMain.writeAndFlush(hb).sync();
+                Thread.sleep(30);
+            }
+            assertTrue(fmReopened.await(3, TimeUnit.SECONDS),
+                    "ConMain heartbeat reconciliation MUST automatically close stale half-open FM socket and reconnect!");
+            assertEquals(2, fmConnectCount.get());
+            assertNotSame(staleFmChannel, fakeFm.channel, "Stale zombie channel must be replaced by a fresh channel");
+            assertFalse(staleFmChannel.isActive(), "Old stale zombie channel must be closed");
+            assertTrue(fakeFm.isConnected(), "Replacement FM channel must be authenticated and active");
+
+            // Disabled connection must show SERVER_REPORTS_OFFLINE in .con info but NEVER attempt reconnects!
+            assertTrue(fakeDisabledSys.reportedMissingByServer,
+                    "ConMain must mark reportedMissingByServer=true when AutoPlug-Web reports slot OFFLINE");
+            assertTrue(fakeDisabledSys.toString().contains("SERVER_REPORTS_OFFLINE"),
+                    ".con info toString() must clearly show SERVER_REPORTS_OFFLINE desync");
+            assertTrue(fakeDisabledSys.toString().contains("disabledInConfig"),
+                    ".con info toString() must clearly show disabledInConfig");
+            assertEquals(0, sysConConnectCount.get(), "disabledInConfig connection must NEVER be reopened");
+
+            // Verify heartbeat with 0 missing clears reportedMissingByServer
+            ByteBuf hbAllOk = srvMain.alloc().buffer(1);
+            hbAllOk.writeByte((byte) ConMain.HEARTBEAT_BITMASK_FLAG);
+            srvMain.writeAndFlush(hbAllOk).sync();
+            long clearDeadline = System.currentTimeMillis() + 3000L;
+            while (System.currentTimeMillis() < clearDeadline && fakeDisabledSys.reportedMissingByServer) {
+                Thread.sleep(20);
+            }
+            assertFalse(fakeDisabledSys.reportedMissingByServer,
+                    "All-online heartbeat (0x80) must clear SERVER_REPORTS_OFFLINE flag");
+            assertEquals(0, conMain.lastServerMissingMask);
+        } finally {
+            fakeFm.close();
+            fakeDisabledSys.close();
+            conMain.close();
+        }
+    }
+
+    @Test
+    void exceptionCaughtFollowedByChannelInactiveSchedulesReconnectStrictlyOnceWithoutEscalatingTo31s() throws Exception {
+        // Reproduces exact AP-TEST-SERVER-LIVE log bug (20:34:36 & 21:19:01):
+        // when socket reset / keepalive timeout fires exceptionCaught AND channelInactive on the same channel,
+        // scheduleReconnect() was previously invoked twice, interrupting the 1s thread and escalating delay to 31s!
+        CountDownLatch reconnected = new CountDownLatch(2);
+        List<Integer> observedDelays = new CopyOnWriteArrayList<>();
+        behavior = (ch, key, conType) -> {
+            ByteBuf ack = ch.alloc().buffer(1);
+            ack.writeByte(0);
+            ch.writeAndFlush(ack);
+            reconnected.countDown();
+        };
+
+        TestTcpConnection client = new TestTcpConnection((byte) 1, "double-sched-key", serverPort) {
+            {
+                this.preReconnectGraceMs = 20L;
+                this.initalReconnectDelay = 40;
+                this.additionalReconnectDelay = 30_000;
+                this.maxReconnectDelay = 60_000;
+            }
+
+            @Override
+            protected int getNewReconnectDelay() {
+                int d = super.getNewReconnectDelay();
+                observedDelays.add(d);
+                return d;
+            }
+        };
+
+        try {
+            assertTrue(client.open());
+            Channel ch = client.channel;
+            assertNotNull(ch);
+
+            // Trigger exceptionCaught (which closes channel and subsequently fires channelInactive on the same channel!)
+            ch.eventLoop().execute(() -> ch.pipeline().fireExceptionCaught(new java.io.IOException("Simulated TCP reset")));
+
+            assertTrue(reconnected.await(4, TimeUnit.SECONDS),
+                    "Client must reconnect rapidly on initial 40ms delay (not stalled for 30s!)");
+            assertEquals(1, client.reconnectScheduleCount.get(),
+                    "exceptionCaught + channelInactive on the same channel MUST schedule reconnect strictly ONCE");
+            assertEquals(1, observedDelays.size(), "getNewReconnectDelay() must only be called once");
+            assertEquals(40, observedDelays.get(0).intValue(),
+                    "First reconnect delay must remain initalReconnectDelay (not escalated by +30s)");
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
+    void directOpenCancelsStaleSleepingReconnectThreadFromSleepWake() throws Exception {
+        AtomicInteger serverConnects = new AtomicInteger();
+        behavior = (ch, key, conType) -> {
+            serverConnects.incrementAndGet();
+            ByteBuf ack = ch.alloc().buffer(1);
+            ack.writeByte(0);
+            ch.writeAndFlush(ack);
+        };
+
+        TestTcpConnection client = newClient((byte) 4, "sleep-wake-key");
+        client.preReconnectGraceMs = 400L;
+        client.initalReconnectDelay = 400;
+        try {
+            assertTrue(client.open());
+            assertEquals(1, serverConnects.get());
+
+            // Simulate a stale reconnectThread sleeping after OS sleep/wake before ConMain.open() reopens it directly
+            client.scheduleReconnect();
+            assertTrue(client.isReconnectPending(), "Stale reconnectThread must be sleeping");
+
+            // ConMain.open() directly calls open() -> must interrupt the stale reconnectThread so it does NOT fire later!
+            assertTrue(client.open());
+            Channel freshChannel = client.channel;
+            assertEquals(2, serverConnects.get());
+
+            // Wait past the old reconnectThread's grace + delay window (800ms) -> fresh channel MUST remain untouched!
+            Thread.sleep(1000L);
+            assertSame(freshChannel, client.channel, "Stale reconnectThread must NEVER replace the fresh channel");
+            assertEquals(2, serverConnects.get(), "No redundant second open() may occur from cancelled reconnectThread");
+            assertTrue(client.isConnected());
+        } finally {
+            client.close();
         }
     }
 }

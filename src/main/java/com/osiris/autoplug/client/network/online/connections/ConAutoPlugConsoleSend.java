@@ -35,6 +35,7 @@ public class ConAutoPlugConsoleSend extends DefaultConnection {
     public ConAutoPlugConsoleSend() { super((byte) 2); }
 
     public static final MessageEvent<Message> onMessageEvent = message -> {
+        if (message == null || (message.getType() == Message.Type.DEBUG && !isDebug)) return;
         try { send(MessageFormatter.formatForAnsiConsole(message)); }
         catch (Exception e) { AL.warn("Failed to send message!", e); }
     };
@@ -46,7 +47,7 @@ public class ConAutoPlugConsoleSend extends DefaultConnection {
                 String finalMsg = message.contains(System.lineSeparator()) ? message : message + "\n";
                 ByteBuf buf = ch.alloc().buffer();
                 buf.writeCharSequence(finalMsg, StandardCharsets.UTF_8);
-                ch.writeAndFlush(buf);
+                ch.writeAndFlush(buf).addListener(io.netty.channel.ChannelFutureListener.CLOSE_ON_FAILURE);
             }
         } catch (Exception ignored) {
             // Never log via AL.warn here because onMessageEvent would recurse infinitely
@@ -110,6 +111,7 @@ public class ConAutoPlugConsoleSend extends DefaultConnection {
         synchronized (DefaultConnection.CONFIG_IO_LOCK) {
             enabled = new WebConfig().online_console.asBoolean();
         }
+        this.disabledInConfig = !enabled;
         if (!enabled) return false;
         super.open();
         staticChannel = this.channel;

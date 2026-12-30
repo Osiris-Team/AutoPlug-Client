@@ -23,6 +23,7 @@ public class ConAutoPlugConsoleReceive extends DefaultConnection {
         synchronized (DefaultConnection.CONFIG_IO_LOCK) {
             enabled = new WebConfig().online_console.asBoolean();
         }
+        this.disabledInConfig = !enabled;
         if (!enabled) return false;
         super.open();
         return true;

@@ -22,8 +22,8 @@ import java.util.Locale;
 
 public class ConSystemConsoleSend extends DefaultConnection {
     private static final int MAX_ROTATED_SYSTEM_LOGS = 15;
-    public static AsyncTerminal asyncTerminal;
-    public static BufferedWriter asyncTerminalLogWriter;
+    public static volatile AsyncTerminal asyncTerminal;
+    public static volatile BufferedWriter asyncTerminalLogWriter;
 
     private static volatile Channel staticChannel;
 
@@ -53,7 +53,7 @@ public class ConSystemConsoleSend extends DefaultConnection {
                 String finalMsg = message.contains(System.lineSeparator()) ? message : message + "\n";
                 ByteBuf buf = ch.alloc().buffer();
                 buf.writeCharSequence(finalMsg, StandardCharsets.UTF_8);
-                ch.writeAndFlush(buf);
+                ch.writeAndFlush(buf).addListener(io.netty.channel.ChannelFutureListener.CLOSE_ON_FAILURE);
             }
         } catch (Exception ignored) { }
     }
@@ -64,25 +64,43 @@ public class ConSystemConsoleSend extends DefaultConnection {
         synchronized (DefaultConnection.CONFIG_IO_LOCK) {
             enabled = new WebConfig().online_system_console.asBoolean();
         }
+        this.disabledInConfig = !enabled;
         if (!enabled) {
             AL.debug(this.getClass(), "Connection '" + this.getClass().getSimpleName() + "' not connected, because not enabled in the web-config.");
             return false;
         }
 
-        super.open();
-        staticChannel = this.channel;
-
-        if (asyncTerminal != null) asyncTerminal.close();
-        if (asyncTerminalLogWriter != null) asyncTerminalLogWriter.close();
+        if (asyncTerminal != null) {
+            try { asyncTerminal.close(); } catch (Exception ignored) { }
+            asyncTerminal = null;
+        }
+        if (asyncTerminalLogWriter != null) {
+            try { asyncTerminalLogWriter.close(); } catch (Exception ignored) { }
+            asyncTerminalLogWriter = null;
+        }
         rotatePreviousSystemLog(GD.SYSTEM_LATEST_LOG, MAX_ROTATED_SYSTEM_LOGS);
         GD.SYSTEM_LATEST_LOG.getParentFile().mkdirs();
         GD.SYSTEM_LATEST_LOG.createNewFile();
-        asyncTerminalLogWriter = new BufferedWriter(new FileWriter(GD.SYSTEM_LATEST_LOG));
+        BufferedWriter writer = new BufferedWriter(new FileWriter(GD.SYSTEM_LATEST_LOG));
+        asyncTerminalLogWriter = writer;
+        // Start AsyncTerminal BEFORE authenticating with AutoPlug-Web so an immediate command
+        // arriving on ConSystemConsoleReceive (e.g. File Manager probe) never hits asyncTerminal == null.
+        AsyncTerminal term = new AsyncTerminal(null, ConSystemConsoleSend::send, ConSystemConsoleSend::send);
+        asyncTerminal = term;
+
+        try {
+            super.open();
+            staticChannel = this.channel;
+        } catch (Exception e) {
+            if (asyncTerminal == term) asyncTerminal = null;
+            try { term.close(); } catch (Exception ignored) { }
+            if (asyncTerminalLogWriter == writer) asyncTerminalLogWriter = null;
+            try { writer.close(); } catch (Exception ignored) { }
+            throw e;
+        }
 
         send("Connected to AutoPlug-Web at " + new Date());
         send("Current working directory: " + GD.WORKING_DIR);
-
-        asyncTerminal = new AsyncTerminal(null, ConSystemConsoleSend::send, ConSystemConsoleSend::send);
 
         AL.debug(this.getClass(), "Connection '" + this.getClass().getSimpleName() + "' connected.");
         return true;
@@ -124,8 +142,12 @@ public class ConSystemConsoleSend extends DefaultConnection {
     @Override
     public void close() {
         if (staticChannel == this.channel) staticChannel = null;
-        try { if (asyncTerminal != null) asyncTerminal.close(); } catch (Exception ignored) { }
-        try { if (asyncTerminalLogWriter != null) asyncTerminalLogWriter.close(); } catch (Exception ignored) { }
+        AsyncTerminal term = asyncTerminal;
+        asyncTerminal = null;
+        try { if (term != null) term.close(); } catch (Exception ignored) { }
+        BufferedWriter writer = asyncTerminalLogWriter;
+        asyncTerminalLogWriter = null;
+        try { if (writer != null) writer.close(); } catch (Exception ignored) { }
         super.close();
     }
 }

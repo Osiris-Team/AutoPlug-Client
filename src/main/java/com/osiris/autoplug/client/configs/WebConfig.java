@@ -39,6 +39,9 @@ public class WebConfig extends MyYaml {
             try {
                 com.osiris.autoplug.client.network.online.connections.ConSystemConsoleReceive.hideAutomatedSystemCommands =
                         new WebConfig().online_system_console_hide_automated.asBoolean();
+                if (com.osiris.autoplug.client.Main.CON != null) {
+                    com.osiris.autoplug.client.Main.CON.resetDisabledFlags();
+                }
             } catch (Exception ignored) {
             }
         });

@@ -32,6 +32,7 @@ public class ConSendPrivateDetails extends DefaultConnection {
         synchronized (DefaultConnection.CONFIG_IO_LOCK) {
             enabled = new WebConfig().send_private_details.asBoolean();
         }
+        this.disabledInConfig = !enabled;
         if (!enabled) {
             AL.debug(this.getClass(), "Connection '" + this.getClass().getSimpleName() + "' not connected, because not enabled in the web-config.");
             return false;
@@ -100,7 +101,7 @@ public class ConSendPrivateDetails extends DefaultConnection {
                     dos.writeFloat(availVal);
                     dos.writeFloat(usedVal);
                     dos.writeFloat(totalVal);
-                    activeChannel.writeAndFlush(dos);
+                    activeChannel.writeAndFlush(dos).addListener(io.netty.channel.ChannelFutureListener.CLOSE_ON_FAILURE);
                 } catch (Exception e) {
                     AL.debug(ConSendPrivateDetails.class, "Private details tick failed: " + e.getMessage());
                 } finally {

@@ -41,6 +41,10 @@ public abstract class DefaultConnection implements AutoCloseable {
     public final byte conType;
     public byte errorCode = 0;
     public volatile Channel channel;
+    private volatile boolean authenticated = false;
+    public volatile boolean disabledInConfig = false;
+    public volatile boolean reportedMissingByServer = false;
+    public volatile long mainSessionEpoch = -1L;
     public AtomicBoolean isClosing = new AtomicBoolean(false);
     private final AtomicBoolean handlingThrottle = new AtomicBoolean(false);
     private boolean useSsl = false;
@@ -112,10 +116,13 @@ public abstract class DefaultConnection implements AutoCloseable {
                 if (currentReconnectDelay < additionalReconnectDelay) {
                     currentReconnectDelay = Math.min(maxReconnectDelay, Math.max(initalReconnectDelay, additionalReconnectDelay));
                 }
-                Channel rejectedCh = this.channel;
-                if (rejectedCh != null && rejectedCh.isActive()) {
-                    try { rejectedCh.close(); } catch (Exception ignored) {}
-                }
+            }
+        }
+        if (errorCode != 0) {
+            authenticated = false;
+            Channel rejectedCh = this.channel;
+            if (rejectedCh != null && rejectedCh.isActive()) {
+                try { rejectedCh.close(); } catch (Exception ignored) {}
             }
         }
         throwError();
@@ -157,6 +164,14 @@ public abstract class DefaultConnection implements AutoCloseable {
     public int getConsecutiveShortLivedDisconnects() {
         checkConnectionStabilized();
         return consecutiveShortLivedDisconnects.get();
+    }
+
+    public long getLastAuthenticatedAtMs() {
+        return lastAuthenticatedAtMs.get();
+    }
+
+    public boolean isAuthenticated() {
+        return authenticated;
     }
 
     /**
@@ -229,7 +244,7 @@ public abstract class DefaultConnection implements AutoCloseable {
     public volatile boolean isReconnectAllowedWhenUserIsOffline = false;
     protected long preReconnectGraceMs = 5000L;
 
-    private void safeDebug(String msg) {
+    protected void safeDebug(String msg) {
         try {
             if (com.osiris.jlib.logger.LogFileWriter.BUFFERED_WRITER == null) return;
             AL.debug(this.getClass(), msg);
@@ -237,7 +252,7 @@ public abstract class DefaultConnection implements AutoCloseable {
         }
     }
 
-    private void safeInfo(String msg) {
+    protected void safeInfo(String msg) {
         try {
             if (com.osiris.jlib.logger.LogFileWriter.BUFFERED_WRITER == null) return;
             AL.info(msg);
@@ -245,7 +260,7 @@ public abstract class DefaultConnection implements AutoCloseable {
         }
     }
 
-    private void safeWarn(String msg, Throwable cause) {
+    protected void safeWarn(String msg, Throwable cause) {
         try {
             if (com.osiris.jlib.logger.LogFileWriter.BUFFERED_WRITER == null) return;
             if (cause != null) {
@@ -305,6 +320,7 @@ public abstract class DefaultConnection implements AutoCloseable {
                 }
 
                 if (!open()) {
+                    if (disabledInConfig) return;
                     isClosing.set(false);
                     scheduleReconnect();
                 }
@@ -331,6 +347,15 @@ public abstract class DefaultConnection implements AutoCloseable {
 
     private synchronized int _open(int throttleAttempt) throws Exception {
         errorCode = 0;
+        authenticated = false;
+        reportedMissingByServer = false;
+
+        // Cancel any stale sleeping reconnectThread (e.g. from OS sleep/wake) so it cannot wake up later
+        // and unnecessarily tear down the fresh channel we are opening right now.
+        Thread rt = reconnectThread;
+        if (rt != null && rt != Thread.currentThread()) {
+            try { rt.interrupt(); } catch (Exception ignored) {}
+        }
 
         // Close any previous channel BEFORE clearing isClosing so its channelInactive can NEVER trigger
         // a competing scheduleReconnect() or deadlock Netty's EventLoop waiting on synchronized(this).
@@ -352,6 +377,12 @@ public abstract class DefaultConnection implements AutoCloseable {
 
         CompletableFuture<Byte> authFuture = new CompletableFuture<>();
         final AtomicBoolean authSucceeded = new AtomicBoolean(false);
+        final AtomicBoolean disconnectHandled = new AtomicBoolean(false);
+        final Runnable onAuthSuccess = () -> {
+            authenticated = true;
+            reportedMissingByServer = false;
+            lastAuthenticatedAtMs.set(System.currentTimeMillis());
+        };
 
         Object _this = this;
 
@@ -374,7 +405,7 @@ public abstract class DefaultConnection implements AutoCloseable {
                             ch.pipeline().addLast(sslCtx.newHandler(ch.alloc(), finalIp, finalPort));
                         }
 
-                        ch.pipeline().addLast(new AuthHandler(finalKey, conType, authFuture, handlingThrottle, authSucceeded));
+                        ch.pipeline().addLast(new AuthHandler(finalKey, conType, authFuture, handlingThrottle, authSucceeded, onAuthSuccess));
 
                         initConnectionPipeline(ch);
 
@@ -404,12 +435,18 @@ public abstract class DefaultConnection implements AutoCloseable {
                                     throws Exception {
                                 if(DEBUG) AL.info("["+_this.getClass().getSimpleName()+"] channelInactive");
 
-                                // Only reconnect for the CURRENT active channel after auth succeeded;
+                                if (ctx.channel() == DefaultConnection.this.channel) {
+                                    authenticated = false;
+                                }
+
+                                // Only reconnect ONCE per channel after auth succeeded (exceptionCaught + channelInactive
+                                // both fire on socket resets/keepalive timeouts — never double-escalate rDelay 1s -> 31s!);
                                 // NEVER call synchronized scheduleReconnect() directly on Netty's EventLoop thread!
                                 if (ctx.channel() == DefaultConnection.this.channel
                                         && authSucceeded.get()
                                         && !isClosing.get()
-                                        && !handlingThrottle.get()) {
+                                        && !handlingThrottle.get()
+                                        && disconnectHandled.compareAndSet(false, true)) {
                                     DefaultConnection.exec.submit(() -> {
                                         onUnexpectedDisconnectAfterAuth();
                                         scheduleReconnect();
@@ -426,7 +463,8 @@ public abstract class DefaultConnection implements AutoCloseable {
                                 if (ctx.channel() == DefaultConnection.this.channel
                                         && authSucceeded.get()
                                         && !isClosing.get()
-                                        && !handlingThrottle.get()) {
+                                        && !handlingThrottle.get()
+                                        && disconnectHandled.compareAndSet(false, true)) {
                                     DefaultConnection.exec.submit(() -> {
                                         onUnexpectedDisconnectAfterAuth();
                                         scheduleReconnect();
@@ -443,6 +481,8 @@ public abstract class DefaultConnection implements AutoCloseable {
             channel = b.connect(finalIp, finalPort).sync().channel();
             this.errorCode = authFuture.get(60, TimeUnit.SECONDS);
             if (this.errorCode == 0) {
+                authenticated = true;
+                reportedMissingByServer = false;
                 lastAuthenticatedAtMs.set(System.currentTimeMillis());
                 if (consecutiveShortLivedDisconnects.get() == 0) {
                     if (duplicateClientSuspected.getAndSet(false)) {
@@ -512,13 +552,15 @@ public abstract class DefaultConnection implements AutoCloseable {
     }
 
     public boolean isConnected() {
-        return channel != null && channel.isActive();
+        return channel != null && channel.isActive() && authenticated;
     }
 
     @Override
     public synchronized void close() {
         safeDebug("close()");
         isClosing.set(true);
+        authenticated = false;
+        reportedMissingByServer = false;
         lastAuthenticatedAtMs.set(0L);
         consecutiveShortLivedDisconnects.set(0);
         duplicateClientSuspected.set(false);
@@ -535,23 +577,31 @@ public abstract class DefaultConnection implements AutoCloseable {
     @Override
     public String toString() {
         boolean connected = isConnected();
-        boolean secondary = isSecondary();
         boolean closing = isClosing.get();
 
-        boolean chActive = channel != null && channel.isActive();
-        boolean chOpen = channel != null && channel.isOpen();
-        boolean chWritable = channel != null && channel.isWritable();
+        Channel ch = this.channel;
+        boolean chActive = ch != null && ch.isActive();
+        boolean chOpen = ch != null && ch.isOpen();
+        boolean chWritable = ch != null && ch.isWritable();
+        String localPortStr = "";
+        if (ch != null && ch.localAddress() instanceof java.net.InetSocketAddress) {
+            localPortStr = " localPort=" + ((java.net.InetSocketAddress) ch.localAddress()).getPort();
+        }
 
         return getClass().getSimpleName() +
                 "@" + Integer.toHexString(System.identityHashCode(this)) +
 
                 " " + (useSsl ? "ssl" : "!ssl") +
                 " " + (connected ? "connected" : "!connected") +
+                " " + (authenticated ? "auth" : "!auth") +
                 " " + (closing ? "closing" : "!closing") +
+                (disabledInConfig ? " disabledInConfig" : "") +
+                (reportedMissingByServer ? " SERVER_REPORTS_OFFLINE" : "") +
 
                 " " + (chActive ? "chActive" : "!chActive") +
                 " " + (chOpen ? "chOpen" : "!chOpen") +
                 " " + (chWritable ? "chWritable" : "!chWritable") +
+                localPortStr +
 
                 " err=" + errorCode +
 
@@ -566,24 +616,33 @@ public abstract class DefaultConnection implements AutoCloseable {
         private final CompletableFuture<Byte> future;
         private final AtomicBoolean handlingThrottle;
         private final AtomicBoolean authSucceeded;
+        private final Runnable onAuthSuccess;
         private boolean sentKey = false;
 
         public AuthHandler(String key, byte type, CompletableFuture<Byte> future) {
-            this(key, type, future, null, null);
+            this(key, type, future, null, null, null);
         }
 
         public AuthHandler(String key, byte type, CompletableFuture<Byte> future, @Nullable AtomicBoolean handlingThrottle) {
-            this(key, type, future, handlingThrottle, null);
+            this(key, type, future, handlingThrottle, null, null);
         }
 
         public AuthHandler(String key, byte type, CompletableFuture<Byte> future,
                            @Nullable AtomicBoolean handlingThrottle,
                            @Nullable AtomicBoolean authSucceeded) {
+            this(key, type, future, handlingThrottle, authSucceeded, null);
+        }
+
+        public AuthHandler(String key, byte type, CompletableFuture<Byte> future,
+                           @Nullable AtomicBoolean handlingThrottle,
+                           @Nullable AtomicBoolean authSucceeded,
+                           @Nullable Runnable onAuthSuccess) {
             this.key = key;
             this.type = type;
             this.future = future;
             this.handlingThrottle = handlingThrottle;
             this.authSucceeded = authSucceeded;
+            this.onAuthSuccess = onAuthSuccess;
         }
 
         @Override
@@ -611,8 +670,9 @@ public abstract class DefaultConnection implements AutoCloseable {
                 if (in.readableBytes() < 1) return;
 
                 byte error = in.readByte();
-                if (error == 0 && authSucceeded != null) {
-                    authSucceeded.set(true);
+                if (error == 0) {
+                    if (authSucceeded != null) authSucceeded.set(true);
+                    if (onAuthSuccess != null) onAuthSuccess.run();
                 }
                 ctx.pipeline().remove(this);
                 future.complete(error);

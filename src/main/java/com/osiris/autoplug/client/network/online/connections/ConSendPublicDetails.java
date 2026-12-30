@@ -41,6 +41,7 @@ public class ConSendPublicDetails extends DefaultConnection {
 
     public ConSendPublicDetails() {
         super((byte) 4);  // Each connection has its own auth_id.
+        this.isReconnectAllowedWhenUserIsOffline = true; // Permanent connection: stays online even when no panel user is active
     }
 
     @Override
@@ -77,6 +78,7 @@ public class ConSendPublicDetails extends DefaultConnection {
                 port = webConfig.send_server_status_port.asInt();
             }
         }
+        this.disabledInConfig = !enabled;
         if (enabled) {
             super.open();
             host = configuredHost;
@@ -104,7 +106,7 @@ public class ConSendPublicDetails extends DefaultConnection {
                         NettyUtils.writeUTF(dos, version);
                         dos.writeInt(currentPlayers);
                         dos.writeInt(maxPlayers);
-                        activeChannel.writeAndFlush(dos);
+                        activeChannel.writeAndFlush(dos).addListener(io.netty.channel.ChannelFutureListener.CLOSE_ON_FAILURE);
                     } catch (Exception e) {
                         AL.debug(ConSendPublicDetails.class, "Public details tick failed: " + e.getMessage());
                     } finally {

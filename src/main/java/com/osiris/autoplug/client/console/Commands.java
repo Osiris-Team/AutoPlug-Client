@@ -256,7 +256,11 @@ public final class Commands {
                     String lockInfo = activeLock != null && activeLock.isHeld()
                             ? " instanceLock=PID:" + activeLock.getPid()
                             : "";
-                    AL.info("Main connection: connected=" + Main.CON.isConnected() + " user/staff active=" + Main.CON.isUserActive.get() + conflictInfo + lockInfo);
+                    String maskInfo = Main.CON.lastServerMissingMask >= 0
+                            ? " serverMissingMask=0x" + Integer.toHexString(Main.CON.lastServerMissingMask)
+                            : "";
+                    AL.info("Main connection: connected=" + Main.CON.isConnected() + " user/staff active=" + Main.CON.isUserActive.get() + maskInfo + conflictInfo + lockInfo);
+                    AL.info(Main.CON.toString());
                     AL.info(Main.CON.CON_PUBLIC_DETAILS.toString());
                     AL.info(Main.CON.CON_PRIVATE_DETAILS.toString());
                     AL.info(Main.CON.CON_CONSOLE_SEND.toString());
@@ -272,6 +276,7 @@ public final class Commands {
                         } catch (Exception e) {}
                         AL.debug(Commands.class, "Stopped reconnect thread.");
                     }
+                    Main.CON.resetDisabledFlags();
                     Main.CON.close();
                     AL.info("Closed connections, reconnecting in 10 seconds...");
                     Thread.sleep(10000);

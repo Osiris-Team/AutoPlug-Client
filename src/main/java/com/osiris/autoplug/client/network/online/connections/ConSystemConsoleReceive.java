@@ -23,8 +23,9 @@ public class ConSystemConsoleReceive extends DefaultConnection {
 
     /**
      * Client-side toggle mirrored from {@code web.yml -> online-system-console-hide-automated} (default {@code true}).
-     * When enabled, confirmed automated commands from AutoPlug-Web are omitted from the regular AutoPlug/Server console
-     * (logged only at debug level) while still executing and logging normally in the System Console ({@code system-latest.log}).
+     * When enabled, confirmed automated commands from AutoPlug-Web are omitted completely from the regular
+     * AutoPlug/Server console (no {@code AL} log output) while still executing and logging normally in the
+     * System Console ({@code system-latest.log}).
      */
     public static volatile boolean hideAutomatedSystemCommands = true;
 
@@ -42,11 +43,19 @@ public class ConSystemConsoleReceive extends DefaultConnection {
         if (rawLine == null) {
             return new ParsedIncomingCommand("", false);
         }
-        if (rawLine.endsWith(AUTOMATED_CMD_TAG)) {
-            String stripped = rawLine.substring(0, rawLine.length() - AUTOMATED_CMD_TAG.length());
+        String clean = rawLine;
+        while (clean.endsWith("\r") || clean.endsWith("\n")) {
+            clean = clean.substring(0, clean.length() - 1);
+        }
+        if (clean.endsWith(AUTOMATED_CMD_TAG)) {
+            String stripped = clean.substring(0, clean.length() - AUTOMATED_CMD_TAG.length());
             return new ParsedIncomingCommand(stripped, true);
         }
-        return new ParsedIncomingCommand(rawLine, false);
+        return new ParsedIncomingCommand(clean, false);
+    }
+
+    static boolean shouldLogToRegularConsole(ParsedIncomingCommand parsed) {
+        return !(parsed.confirmedAutomated && hideAutomatedSystemCommands);
     }
 
     public ConSystemConsoleReceive() {
@@ -63,6 +72,7 @@ public class ConSystemConsoleReceive extends DefaultConnection {
             hideAutomated = cfg.online_system_console_hide_automated.asBoolean();
         }
         hideAutomatedSystemCommands = hideAutomated;
+        this.disabledInConfig = !enabled;
         if (!enabled) {
             AL.debug(this.getClass(), "Connection '" + this.getClass().getSimpleName() + "' not connected, because not enabled in the web-config.");
             return false;
@@ -70,6 +80,28 @@ public class ConSystemConsoleReceive extends DefaultConnection {
         super.open();
         AL.debug(this.getClass(), "Connection '" + this.getClass().getSimpleName() + "' connected.");
         return true;
+    }
+
+    static final long TERMINAL_READY_WAIT_MS = 5_000L;
+
+    static boolean dispatchToSystemTerminal(String command, long waitTimeoutMs) {
+        long deadline = System.currentTimeMillis() + Math.max(0L, waitTimeoutMs);
+        while (true) {
+            com.osiris.autoplug.client.utils.terminal.AsyncTerminal term = ConSystemConsoleSend.asyncTerminal;
+            if (term != null && (term.process == null || term.process.isAlive())) {
+                term.sendCommands(command);
+                return true;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                return false;
+            }
+            try {
+                Thread.sleep(25L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
     }
 
     @Override
@@ -80,18 +112,19 @@ public class ConSystemConsoleReceive extends DefaultConnection {
             @Override
             protected void channelRead0(ChannelHandlerContext ctx, String line) {
                 ParsedIncomingCommand parsed = parseIncomingLine(line);
-                if (parsed.confirmedAutomated && hideAutomatedSystemCommands) {
-                    AL.debug(ConSystemConsoleReceive.class, "Received automated Web-Command for S-Console: " + parsed.command);
-                } else {
+                // When hideAutomatedSystemCommands is active, emit NOTHING to AL (not even AL.debug, because
+                // AL.debug always fires AL.actionsOnMessageEvent into the Web AutoPlug Console and prints when debug=true).
+                // The command still runs and logs normally inside the System Console (system-latest.log + Web S-Console).
+                if (shouldLogToRegularConsole(parsed)) {
                     AL.info("Received Web-Command for S-Console: " + parsed.command);
                 }
-                if (ConSystemConsoleSend.asyncTerminal == null) {
-                    AL.warn("Failed to execute '" + parsed.command
-                            + "' because there is no system terminal active.");
-                    return;
-                }
-                DefaultConnection.exec.submit(() ->
-                        ConSystemConsoleSend.asyncTerminal.sendCommands(parsed.command));
+                // Dispatch off Netty EventLoop and wait briefly if ConSystemConsoleSend is still spawning the shell process
+                DefaultConnection.exec.submit(() -> {
+                    if (!dispatchToSystemTerminal(parsed.command, TERMINAL_READY_WAIT_MS)) {
+                        safeWarn("Failed to execute '" + parsed.command
+                                + "' because there is no system terminal active.", null);
+                    }
+                });
             }
         });
     }
