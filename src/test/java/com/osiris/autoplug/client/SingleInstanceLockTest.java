@@ -189,4 +189,33 @@ class SingleInstanceLockTest {
             else System.setProperty(SingleInstanceLock.ALLOW_MULTIPLE_PROPERTY, prev);
         }
     }
+
+    @Test
+    void waitForEnterBlocksUntilUserPressesEnterAndPrintsPrompt() throws Exception {
+        java.io.PipedWriter writer = new java.io.PipedWriter();
+        java.io.PipedReader reader = new java.io.PipedReader(writer);
+        java.io.ByteArrayOutputStream outBytes = new java.io.ByteArrayOutputStream();
+        java.io.PrintStream ps = new java.io.PrintStream(outBytes, true, "UTF-8");
+
+        CountDownLatch finished = new CountDownLatch(1);
+        Thread waiter = new Thread(() -> {
+            SingleInstanceLock.waitForEnter(reader, ps);
+            finished.countDown();
+        });
+        waiter.setDaemon(true);
+        waiter.start();
+
+        // Must stay blocked waiting for user input until Enter is pressed
+        assertFalse(finished.await(200, TimeUnit.MILLISECONDS),
+                "waitForEnter must keep waiting until the user presses Enter");
+        String prompt = new String(outBytes.toByteArray(), StandardCharsets.UTF_8);
+        assertTrue(prompt.contains("Press Enter to exit"), "Expected Enter prompt, got: " + prompt);
+
+        // User presses Enter -> returns immediately
+        writer.write("\n");
+        writer.flush();
+        assertTrue(finished.await(2, TimeUnit.SECONDS), "waitForEnter must return immediately after Enter");
+        writer.close();
+        reader.close();
+    }
 }

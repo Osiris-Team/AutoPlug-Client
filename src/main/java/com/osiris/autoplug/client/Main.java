@@ -140,7 +140,7 @@ public class Main {
                 if (lockResult.isAlreadyRunning()) {
                     System.err.print(SingleInstanceLock.formatAlreadyRunningBanner(WORKING_DIR.toPath(), lockResult));
                     SingleInstanceLock.appendDuplicateLaunchLog(WORKING_DIR.toPath(), lockResult);
-                    SingleInstanceLock.pauseBrieflyIfExplorerLaunched();
+                    SingleInstanceLock.waitForEnterIfInteractive();
                     System.exit(2);
                     return;
                 } else if (lockResult.status == SingleInstanceLock.Status.UNAVAILABLE && lockResult.errorMessage != null) {

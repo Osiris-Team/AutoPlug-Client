@@ -522,37 +522,24 @@ public final class SingleInstanceLock implements AutoCloseable {
     }
 
     /**
-     * Detects whether this process was launched by double-clicking a script (e.g. {@code start.bat}/{@code start.cmd})
-     * from Windows Explorer, where exiting immediately would close the console window before the user can read the error.
+     * When running in an interactive terminal (including a double-clicked {@code start.bat}/{@code start.cmd}
+     * window under Windows 10/11), waits for the user to press Enter before exiting so the error message stays
+     * readable. Returns immediately in non-interactive environments (headless, systemd, panels, tests) where
+     * {@link System#console()} is {@code null}.
      */
-    public static boolean isWindowsExplorerLaunched() {
-        String os = System.getProperty("os.name", "");
-        if (!os.toLowerCase(Locale.ROOT).contains("win")) return false;
-        if (System.console() == null) return false;
-        try {
-            Optional<ProcessHandle> cur = ProcessHandle.current().parent();
-            for (int depth = 0; depth < 3 && cur.isPresent(); depth++) {
-                Optional<String> cmd = cur.get().info().command();
-                if (cmd.isPresent()) {
-                    String lower = cmd.get().toLowerCase(Locale.ROOT);
-                    if (lower.endsWith("\\explorer.exe") || lower.equals("explorer.exe")) {
-                        return true;
-                    }
-                }
-                cur = cur.get().parent();
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
+    public static void waitForEnterIfInteractive() {
+        java.io.Console console = System.console();
+        if (console == null) return;
+        waitForEnter(console.reader(), System.err);
     }
 
-    public static void pauseBrieflyIfExplorerLaunched() {
-        if (!isWindowsExplorerLaunched()) return;
-        System.err.println("Closing this duplicate window in 10 seconds (or press Ctrl+C / close window)...");
+    static void waitForEnter(java.io.Reader reader, java.io.PrintStream out) {
+        out.println("Press Enter to exit...");
+        out.flush();
         try {
-            Thread.sleep(10_000L);
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
+            new java.io.BufferedReader(reader).readLine();
+        } catch (Throwable ignored) {
+            // Terminal closed / EOF / interrupted -> proceed to exit cleanly
         }
     }
 
