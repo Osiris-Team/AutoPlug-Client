@@ -18,6 +18,7 @@ public class WebConfig extends MyYaml {
 
     public YamlSection online_console;
     public YamlSection online_system_console;
+    public YamlSection online_system_console_hide_automated;
 
     public YamlSection send_plugins_updater_results;
     public YamlSection send_mods_updater_results;
@@ -35,6 +36,11 @@ public class WebConfig extends MyYaml {
         super(System.getProperty("user.dir") + "/autoplug/web.yml");
 
         addSingletonConfigFileEventListener(e -> {
+            try {
+                com.osiris.autoplug.client.network.online.connections.ConSystemConsoleReceive.hideAutomatedSystemCommands =
+                        new WebConfig().online_system_console_hide_automated.asBoolean();
+            } catch (Exception ignored) {
+            }
         });
 
         lockFile();
@@ -57,6 +63,10 @@ public class WebConfig extends MyYaml {
                 .setComments("Opens the standard system-specific terminal (powershell on Windows, bash/sh on Linux) in the current working directory.",
                         "Makes it possible to interact with it from AutoPlug-Web.",
                         "To have as little impact on your server as possible, this only happens when you are logged in.");
+
+        online_system_console_hide_automated = put(name, "online-system-console-hide-automated").setDefValues("true")
+                .setComments("Hides confirmed automated system commands sent directly by AutoPlug-Web (e.g. File Manager CLI tools & host probes) from the regular AutoPlug/Server console.",
+                        "Manual user commands typed in the S-Console are always logged, and all output continues to be logged in the System Console (system-latest.log).");
 
         send_plugins_updater_results = put(name, "updater-results", "send-plugins-updaters-results").setDefValues("true")
                 .setComments("Sends the plugins-updaters results to AutoPlug-Web.",
@@ -88,6 +98,8 @@ public class WebConfig extends MyYaml {
 
         save();
         unlockFile();
+        com.osiris.autoplug.client.network.online.connections.ConSystemConsoleReceive.hideAutomatedSystemCommands =
+                online_system_console_hide_automated.asBoolean();
     }
 
     @Override
