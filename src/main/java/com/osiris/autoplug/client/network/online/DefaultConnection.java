@@ -36,7 +36,44 @@ public abstract class DefaultConnection implements AutoCloseable {
 
     public static final String NO_KEY = "NO_KEY";
     public static final EventLoopGroup GROUP = new NioEventLoopGroup(2);
+    public static final int TCP_KEEPALIVE_IDLE_SECONDS = 60;
+    public static final int TCP_KEEPALIVE_INTERVAL_SECONDS = 10;
+    public static final int TCP_KEEPALIVE_COUNT = 3;
     private static final int MAX_THROTTLE_RETRIES = 6;
+
+    /**
+     * Tunes OS-level Layer-4 TCP keepalive probes (60s idle, 10s interval, 3 probes) on Java 11+ JVMs via
+     * reflection so Java 9 source compatibility is preserved while keeping NAT mappings warm across all
+     * connections and reaping silent half-open drops without sending any application-layer bytes.
+     *
+     * @return number of keepalive options applied (SO_KEEPALIVE + up to 3 extended TCP options)
+     */
+    public static int applyTcpKeepaliveTuning(Channel ch) {
+        if (ch == null) return 0;
+        int applied = 0;
+        try {
+            if (ch.config().setOption(ChannelOption.SO_KEEPALIVE, true)) {
+                applied++;
+            }
+        } catch (Throwable ignored) {
+        }
+        applied += trySetExtendedSocketOption(ch, "TCP_KEEPIDLE", TCP_KEEPALIVE_IDLE_SECONDS);
+        applied += trySetExtendedSocketOption(ch, "TCP_KEEPINTERVAL", TCP_KEEPALIVE_INTERVAL_SECONDS);
+        applied += trySetExtendedSocketOption(ch, "TCP_KEEPCOUNT", TCP_KEEPALIVE_COUNT);
+        return applied;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static int trySetExtendedSocketOption(Channel ch, String fieldName, Integer value) {
+        try {
+            Class<?> extClass = Class.forName("jdk.net.ExtendedSocketOptions");
+            java.net.SocketOption opt = (java.net.SocketOption) extClass.getField(fieldName).get(null);
+            ChannelOption nettyOpt = io.netty.channel.socket.nio.NioChannelOption.of(opt);
+            return ch.config().setOption(nettyOpt, value) ? 1 : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
 
     public final byte conType;
     public byte errorCode = 0;
@@ -395,6 +432,7 @@ public abstract class DefaultConnection implements AutoCloseable {
                 .handler(new ChannelInitializer<SocketChannel>() {
                     @Override
                     protected void initChannel(SocketChannel ch) throws Exception {
+                        applyTcpKeepaliveTuning(ch);
                         // Assign active channel before any network I/O begins so channelInactive sees exact identity
                         DefaultConnection.this.channel = ch;
 

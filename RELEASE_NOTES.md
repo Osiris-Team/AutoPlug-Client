@@ -18,6 +18,16 @@ This update is completely free, thus any purchase over https://autoplug.one/stor
 
 https://github.com/Osiris-Team/AutoPlug-Releases
 
+## 2026-12-31
+
+### Bug Fixes & Core Improvements
+
+- **Tune OS-level TCP keepalive across all Netty connections (`DefaultConnection`):** Standard OS TCP keepalive defaults wait 2 hours before probing idle sockets, allowing NAT routers and firewalls to silently drop quiet secondary channels (`ConFileManager`, `ConAutoPlugConsoleReceive`, `ConAutoPlugConsoleSend`, `ConSystemConsoleSend`, `ConSystemConsoleReceive`) after 5–15 minutes of inactivity. Added Java-9-compatible reflection-based `DefaultConnection.applyTcpKeepaliveTuning(...)` applying `TCP_KEEPIDLE = 60s`, `TCP_KEEPINTERVAL = 10s`, and `TCP_KEEPCOUNT = 3` on Java 11+ JVMs across every Netty socket with zero wire-protocol changes so NAT mappings stay alive and silent half-open drops are reaped automatically.
+
+### Security & External Surface Review
+
+No new external URLs, APIs, credentials, or execution surfaces introduced.
+
 ## 2026-12-30
 
 ### Bug Fixes & Core Improvements

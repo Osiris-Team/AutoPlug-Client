@@ -131,4 +131,17 @@ class DefaultConnectionAuthTest {
         assertTrue(pingValue.get());
         ch.finishAndReleaseAll();
     }
+
+    @Test
+    void applyTcpKeepaliveTuningConfiguresRealNioSocketAndHandlesNull() throws Exception {
+        assertEquals(0, DefaultConnection.applyTcpKeepaliveTuning(null));
+        io.netty.channel.socket.nio.NioSocketChannel nioCh = new io.netty.channel.socket.nio.NioSocketChannel();
+        try {
+            int applied = DefaultConnection.applyTcpKeepaliveTuning(nioCh);
+            assertTrue(applied >= 1, "Expected at least SO_KEEPALIVE to be applied, got " + applied);
+            assertEquals(Boolean.TRUE, nioCh.config().getOption(io.netty.channel.ChannelOption.SO_KEEPALIVE));
+        } finally {
+            nioCh.unsafe().closeForcibly();
+        }
+    }
 }
