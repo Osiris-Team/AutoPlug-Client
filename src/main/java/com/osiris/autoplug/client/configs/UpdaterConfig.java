@@ -38,6 +38,11 @@ public class UpdaterConfig extends MyYaml {
     public YamlSection java_updater_large_heap;
     public YamlSection java_updater_force_enable;
 
+    public YamlSection tools_updater;
+    public YamlSection tools_updater_profile;
+    public YamlSection tools_updater_list;
+    public YamlSection tools_updater_require_sha256;
+
     public YamlSection server_updater;
     public YamlSection server_updater_profile;
     public YamlSection server_software;
@@ -157,6 +162,18 @@ public class UpdaterConfig extends MyYaml {
                 "If you are running AutoPlug via Pterodactyl Panel, the java-updater is disabled to avoid redundancy. Set to true to force the self-updater to run anyways."
         );
 
+        put(name, "tools-updater").setCountTopLineBreaks(1);
+        tools_updater = put(name, "tools-updater", "enable").setDefValues("true").setComments(
+                "Automatically downloads and maintains self-contained static CLI binaries (rg, fd, jq, 7z, zstd) inside ./autoplug/tools/bin/.",
+                "AutoPlug-Web's File Manager and S-Console automatically prioritize these binaries over older host tools without requiring root/sudo (works inside Docker/Pterodactyl too).",
+                "All downloads are fetched from official upstream GitHub Releases and verified with SHA-256.");
+        tools_updater_profile = put(name, "tools-updater", "profile").setDefValues("AUTOMATIC");
+        tools_updater_list = put(name, "tools-updater", "tools").setDefValues("rg", "fd", "jq", "7z", "zstd", "dua").setComments(
+                "List of managed static CLI tools to keep updated per AutoPlug instance.",
+                "Supported IDs: rg (ripgrep), fd, jq, 7z (7-Zip), zstd (Windows prebuilt), dua (parallel Rust disk usage), pwsh (opt-in portable PowerShell 7+, ~75-115 MB).");
+        tools_updater_require_sha256 = put(name, "tools-updater", "require-sha256").setDefValues("true").setComments(
+                "Fail closed if a GitHub release asset does not publish a verifiable SHA-256 digest (strongly recommended).");
+
 
         put(name, "server-updater").setCountTopLineBreaks(1);
         server_updater = put(name, "server-updater", "enable").setDefValues("true");
@@ -266,11 +283,12 @@ public class UpdaterConfig extends MyYaml {
     @Override
     public Yaml validateValues() {
         if (com.osiris.autoplug.client.worlds.AutoPlugWorldBootstrap.isChild()) {
-            for (YamlSection section : java.util.Arrays.asList(global_recurring_checks, self_updater, java_updater, server_updater, plugins_updater, mods_updater))
+            for (YamlSection section : java.util.Arrays.asList(global_recurring_checks, self_updater, java_updater, tools_updater, server_updater, plugins_updater, mods_updater))
                 section.setValues("false").setComments(com.osiris.autoplug.client.worlds.AutoPlugWorldBootstrap.UPDATER_POLICY);
         }
         String selfP = self_updater_profile.asString();
         String jP = java_updater_profile.asString();
+        String tP = tools_updater_profile.asString();
         String sP = server_updater_profile.asString();
         String uP = plugins_updater_profile.asString();
 
@@ -284,6 +302,12 @@ public class UpdaterConfig extends MyYaml {
             String correction = java_updater_profile.getDefValue().asString();
             AL.warn("Config error -> " + java_updater_profile.getKeys() + " must be: NOTIFY or MANUAL or AUTOMATIC. Applied default!");
             java_updater_profile.setValues(correction);
+        }
+
+        if (!tP.equals("NOTIFY") && !tP.equals("MANUAL") && !tP.equals("AUTOMATIC")) {
+            String correction = tools_updater_profile.getDefValue().asString();
+            AL.warn("Config error -> " + tools_updater_profile.getKeys() + " must be: NOTIFY or MANUAL or AUTOMATIC. Applied default!");
+            tools_updater_profile.setValues(correction);
         }
 
         if (!sP.equals("NOTIFY") && !sP.equals("MANUAL") && !sP.equals("AUTOMATIC")) {

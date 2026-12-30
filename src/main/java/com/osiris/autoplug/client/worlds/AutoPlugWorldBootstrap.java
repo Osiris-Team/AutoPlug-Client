@@ -70,7 +70,7 @@ public final class AutoPlugWorldBootstrap {
         general.put("general", "directory-cleaner", "enabled").setDefValues("false");
         general.save();
         Yaml updater = yaml(directory, "updater");
-        for (String name : Arrays.asList("global-recurring-checks", "self-updater", "java-updater", "server-updater", "plugins-updater", "mods-updater"))
+        for (String name : Arrays.asList("global-recurring-checks", "self-updater", "java-updater", "tools-updater", "server-updater", "plugins-updater", "mods-updater"))
             updater.put("updater", name, "enable").setValues("false").setComments(UPDATER_POLICY);
         updater.save();
         Yaml restarter = yaml(directory, "restarter");

@@ -8,6 +8,7 @@
 
 package com.osiris.autoplug.client.utils.terminal;
 
+import com.osiris.autoplug.client.tasks.updater.tools.ManagedToolsManager;
 import com.osiris.autoplug.client.utils.io.AsyncReader;
 import com.osiris.jlib.logger.AL;
 import org.jline.utils.OSUtils;
@@ -30,18 +31,30 @@ public class AsyncTerminal implements AutoCloseable {
         if (workingDir == null) workingDir = new File(System.getProperty("user.dir"));
         Process p;
         if (OSUtils.IS_WINDOWS) {
-            try {  // Try powershell first, use cmd as fallback
-                p = new ProcessBuilder("powershell").directory(workingDir).start();
-                if (!p.isAlive()) throw new Exception();
-            } catch (Exception e) {
-                p = new ProcessBuilder("cmd").directory(workingDir).start();
+            File managedPwsh = ManagedToolsManager.findManagedPwshBinary(workingDir, true);
+            p = null;
+            if (managedPwsh != null) {
+                try {
+                    p = startWithManagedToolsPath(workingDir, managedPwsh.getAbsolutePath(), "-NoLogo");
+                    if (!p.isAlive()) p = null;
+                } catch (Exception ignored) {
+                    p = null;
+                }
+            }
+            if (p == null) {
+                try {  // Try powershell first, use cmd as fallback
+                    p = startWithManagedToolsPath(workingDir, "powershell");
+                    if (!p.isAlive()) throw new Exception();
+                } catch (Exception e) {
+                    p = startWithManagedToolsPath(workingDir, "cmd");
+                }
             }
         } else { // Unix based system, like Linux, Mac etc...
             try {  // Try bash first, use sh as fallback
-                p = new ProcessBuilder("/bin/bash").directory(workingDir).start();
+                p = startWithManagedToolsPath(workingDir, "/bin/bash");
                 if (!p.isAlive()) throw new Exception();
             } catch (Exception e) {
-                p = new ProcessBuilder("/bin/sh").directory(workingDir).start();
+                p = startWithManagedToolsPath(workingDir, "/bin/sh");
             }
         }
         this.process = p;
@@ -70,5 +83,11 @@ public class AsyncTerminal implements AutoCloseable {
     public void close() {
         process.destroy();
         process.destroyForcibly();
+    }
+
+    private static Process startWithManagedToolsPath(File workingDir, String... command) throws IOException {
+        ProcessBuilder pb = new ProcessBuilder(command).directory(workingDir);
+        ManagedToolsManager.prependManagedToolsToPath(pb.environment(), workingDir);
+        return pb.start();
     }
 }

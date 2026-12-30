@@ -15,6 +15,7 @@ import com.osiris.autoplug.client.tasks.updater.mods.TaskModsUpdater;
 import com.osiris.autoplug.client.tasks.updater.plugins.TaskPluginsUpdater;
 import com.osiris.autoplug.client.tasks.updater.self.TaskSelfUpdater;
 import com.osiris.autoplug.client.tasks.updater.server.TaskServerUpdater;
+import com.osiris.autoplug.client.tasks.updater.tools.TaskToolsUpdater;
 import com.osiris.autoplug.client.utils.tasks.MyBThreadManager;
 import com.osiris.autoplug.client.utils.tasks.UtilsTasks;
 import com.osiris.jlib.logger.AL;
@@ -41,6 +42,7 @@ public class UpdateCheckerThread extends Thread {
                 MyBThreadManager man = new UtilsTasks().createManagerAndPrinter();
                 TaskSelfUpdater selfUpdater = new TaskSelfUpdater("SelfUpdater", man.manager);
                 TaskJavaUpdater taskJavaUpdater = new TaskJavaUpdater("JavaUpdater", man.manager);
+                TaskToolsUpdater taskToolsUpdater = new TaskToolsUpdater("ToolsUpdater", man.manager);
                 TaskServerUpdater taskServerUpdater = new TaskServerUpdater("ServerUpdater", man.manager);
                 TaskPluginsUpdater taskPluginsUpdater = new TaskPluginsUpdater("PluginsUpdater", man.manager);
                 TaskModsUpdater taskModsUpdater = new TaskModsUpdater("ModsUpdater", man.manager);
@@ -48,6 +50,7 @@ public class UpdateCheckerThread extends Thread {
                 while (!selfUpdater.isFinished()) // Wait until the self updater finishes
                     Thread.sleep(1000);
                 taskJavaUpdater.start();
+                taskToolsUpdater.start();
                 taskServerUpdater.start();
                 taskPluginsUpdater.start();
                 taskModsUpdater.start();

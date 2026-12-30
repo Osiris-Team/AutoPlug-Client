@@ -20,6 +20,7 @@ import com.osiris.autoplug.client.tasks.updater.mods.TaskModsUpdater;
 import com.osiris.autoplug.client.tasks.updater.plugins.TaskPluginsUpdater;
 import com.osiris.autoplug.client.tasks.updater.self.TaskSelfUpdater;
 import com.osiris.autoplug.client.tasks.updater.server.TaskServerUpdater;
+import com.osiris.autoplug.client.tasks.updater.tools.TaskToolsUpdater;
 import com.osiris.autoplug.client.utils.UtilsConfig;
 import com.osiris.autoplug.client.utils.tasks.CoolDownReport;
 import com.osiris.autoplug.client.utils.tasks.MyBThreadManager;
@@ -85,6 +86,7 @@ public class BeforeServerStartupTasks {
 
 
             TaskJavaUpdater taskJavaUpdater = null;
+            TaskToolsUpdater taskToolsUpdater = null;
             TaskServerUpdater taskServerUpdater = null;
             TaskPluginsUpdater taskPluginsUpdater = null;
             TaskModsUpdater taskModsUpdater = null;
@@ -92,6 +94,7 @@ public class BeforeServerStartupTasks {
 
             if (!isUpdaterCoolDownActive) {
                 taskJavaUpdater = new TaskJavaUpdater("JavaUpdater", manager);
+                taskToolsUpdater = new TaskToolsUpdater("ToolsUpdater", manager);
                 taskServerUpdater = new TaskServerUpdater("ServerUpdater", manager);
                 taskPluginsUpdater = new TaskPluginsUpdater("PluginsUpdater", manager);
                 taskModsUpdater = new TaskModsUpdater("ModsUpdater", manager);
@@ -129,8 +132,10 @@ public class BeforeServerStartupTasks {
                     taskPluginsUpdater.start();
                     taskModsUpdater.start();
                     taskDatapacksUpdater.start();
+                    taskToolsUpdater.start();
                 } else {
                     taskJavaUpdater.start();
+                    taskToolsUpdater.start();
                     taskServerUpdater.start();
                     taskPluginsUpdater.start();
                     taskModsUpdater.start();

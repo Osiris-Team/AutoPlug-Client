@@ -51,6 +51,9 @@ import com.osiris.autoplug.client.tasks.updater.plugins.TaskPluginsUpdater;
 import com.osiris.autoplug.client.tasks.updater.search.SearchResult;
 import com.osiris.autoplug.client.tasks.updater.self.TaskSelfUpdater;
 import com.osiris.autoplug.client.tasks.updater.server.TaskServerUpdater;
+import com.osiris.autoplug.client.tasks.updater.tools.ManagedCliTool;
+import com.osiris.autoplug.client.tasks.updater.tools.ManagedToolsManager;
+import com.osiris.autoplug.client.tasks.updater.tools.TaskToolsUpdater;
 import com.osiris.autoplug.client.utils.GD;
 import com.osiris.autoplug.client.utils.UtilsFile;
 import com.osiris.autoplug.client.utils.UtilsMinecraft;
@@ -136,11 +139,13 @@ public final class Commands {
                     AL.info(".install mod github <author>/<name> (optional <asset-name>) | Installs a new mod via github (.im)");
                     AL.info(".install mod url <url> | Installs a mod from a direct .jar URL or platform page (.im url)");
                     AL.info(".install datapack modrinth <id> | url <url> | Installs a datapack into world datapacks (.id)");
+                    AL.info(".install tool <rg|fd|jq|7z|zstd|dua|pwsh> | Installs a static CLI binary into ./autoplug/tools/bin/");
                     AL.info("");
                     AL.info("Update checking commands: (note that all the checks below");
                     AL.info("ignore the cool-down and behave according to the selected profile)");
                     AL.info(".check | Checks for AutoPlug updates (.c)");
                     AL.info(".check java | Checks for Java updates (.cj)");
+                    AL.info(".check tools | Checks for managed static CLI tool updates (.ct)");
                     AL.info(".check server | Checks for server updates (.cs)");
                     AL.info(".check plugins | Checks for plugins updates (.cp)");
                     AL.info(".check plugin <name> | Checks for updates for a specific plugin");
@@ -149,7 +154,8 @@ public final class Commands {
                     AL.info(".check datapacks | Checks for datapacks updates (.cd)");
                     AL.info("");
                     AL.info("Direct update commands (download and install immediately):");
-                    AL.info(".update self (.uself) | .update java (.ujava) | .update server (.userver)");
+                    AL.info(".update self (.uself) | .update java (.ujava) | .update tools (.utools) | .update server (.userver)");
+                    AL.info(".tools [status|verify] | Inspect managed static CLI binaries under ./autoplug/tools/bin/");
                     AL.info(".update plugins (.uplugins) | .update plugin <name> (.uplugin <name>)");
                     AL.info(".update mods (.umods) | .update mod <name> (.umod <name>) | .update datapacks (.udatapacks)");
                     AL.info(".mupdate | Installs downloaded plugin jars from ./autoplug/downloads into ./plugins");
@@ -386,6 +392,34 @@ public final class Commands {
                     task.profileOverride = "AUTOMATIC";
                     task.start();
                     new UtilsTasks().printResultsWhenDone(myManager.manager);
+                    return true;
+                } else if (command.equals(".check tools") || command.equals(".ct")) {
+                    MyBThreadManager myManager = new UtilsTasks().createManagerAndPrinter();
+                    new TaskToolsUpdater("ToolsUpdater", myManager.manager).start();
+                    new UtilsTasks().printResultsWhenDone(myManager.manager);
+                    return true;
+                } else if (command.equals(".update tools") || command.equals(".utools")) {
+                    MyBThreadManager myManager = new UtilsTasks().createManagerAndPrinter();
+                    TaskToolsUpdater task = new TaskToolsUpdater("ToolsUpdater", myManager.manager);
+                    task.profileOverride = "AUTOMATIC";
+                    task.start();
+                    new UtilsTasks().printResultsWhenDone(myManager.manager);
+                    return true;
+                } else if (command.startsWith(".update tool ") || command.startsWith(".utool ")
+                        || command.startsWith(".install tool ")) {
+                    String toolId;
+                    if (command.startsWith(".update tool ")) toolId = command.substring(".update tool ".length()).trim();
+                    else if (command.startsWith(".utool ")) toolId = command.substring(".utool ".length()).trim();
+                    else toolId = command.substring(".install tool ".length()).trim();
+                    MyBThreadManager myManager = new UtilsTasks().createManagerAndPrinter();
+                    TaskToolsUpdater task = new TaskToolsUpdater("ToolsUpdater", myManager.manager);
+                    task.profileOverride = "AUTOMATIC";
+                    task.targetToolId = toolId;
+                    task.start();
+                    new UtilsTasks().printResultsWhenDone(myManager.manager);
+                    return true;
+                } else if (command.equals(".tools") || command.startsWith(".tools ")) {
+                    handleToolsCommand(command);
                     return true;
                 } else if (command.equals(".check server") || command.equals(".cs")) {
                     MyBThreadManager myManager = new UtilsTasks().createManagerAndPrinter();
@@ -1480,6 +1514,35 @@ public final class Commands {
             }
         } else {
             AL.info("Usage: .config status | diff [commit] | history [limit] | commit [message] | restore <commit> [file]");
+        }
+    }
+
+    private static void handleToolsCommand(String command) {
+        String arg = command.equals(".tools") ? "status" : command.substring(".tools".length()).trim().toLowerCase(java.util.Locale.ROOT);
+        boolean runVerify = "verify".equals(arg) || "status --verify".equals(arg);
+        if (!"status".equals(arg) && !"list".equals(arg) && !runVerify) {
+            AL.info("Usage: .tools [status|list|verify] | .check tools | .update tools | .install tool <rg|fd|jq|7z|zstd|dua|pwsh>");
+            return;
+        }
+        File root = GD.WORKING_DIR != null ? GD.WORKING_DIR : new File(System.getProperty("user.dir"));
+        ManagedToolsManager mgr = new ManagedToolsManager(root);
+        Map<String, ManagedToolsManager.InstalledToolRecord> manifest = mgr.loadManifest();
+        AL.info("[Tools] Platform: " + mgr.getPlatform().id() + " | Bin dir: " + mgr.getBinDir().getAbsolutePath());
+        for (ManagedCliTool tool : ManagedCliTool.values()) {
+            boolean installed = mgr.isInstalled(tool);
+            ManagedToolsManager.InstalledToolRecord rec = manifest.get(tool.id);
+            String ver = (rec != null && rec.version != null) ? rec.version : (installed ? "untracked" : "-");
+            String hash = (rec != null && rec.sha256 != null && rec.sha256.length() >= 12)
+                    ? (" sha256:" + rec.sha256.substring(0, 12)) : "";
+            String suffix = "";
+            if (runVerify && installed) {
+                ManagedToolsManager.SmokeTestResult smoke = mgr.runSmokeTest(tool, 10);
+                suffix = " | verify=" + (smoke.success ? ("OK (" + smoke.firstLine + ")") : ("FAIL (exit=" + smoke.exitCode + " " + smoke.firstLine + ")"));
+            }
+            AL.info("  " + tool.id + " (" + tool.displayName + "): "
+                    + (installed ? ("INSTALLED " + ver + hash + " -> " + mgr.getBinaryFile(tool).getAbsolutePath()) : "not installed")
+                    + (tool.defaultEnabled ? "" : " [opt-in]")
+                    + suffix);
         }
     }
 
