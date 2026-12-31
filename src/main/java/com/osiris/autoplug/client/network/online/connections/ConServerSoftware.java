@@ -10,9 +10,15 @@ import com.osiris.autoplug.client.utils.GD;
 import com.osiris.autoplug.client.utils.UtilsMinecraft;
 import com.osiris.jlib.logger.AL;
 import io.netty.buffer.ByteBuf;
+import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.socket.SocketChannel;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -20,10 +26,21 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * One-shot connection (conType = 10) reporting detected server software, version,
- * and mod loader to AutoPlug-Web so the web panel can display accurate software badges
- * and tailor checks/tools per server.
+ * mod loader, and local device identity (PC hostname, OS name, CPU arch) to AutoPlug-Web
+ * so the web panel can display accurate software badges and clear target-device labels.
  */
 public class ConServerSoftware extends DefaultConnection {
+    /**
+     * Optional backwards-compatible extension marker appended after the 3 base UTF fields
+     * ({@code software}, {@code version}, {@code modLoader}). Older AutoPlug-Web servers read
+     * only the first 3 fields and close immediately; newer servers detect this marker byte and
+     * also read {@code hostName}, {@code osName}, and {@code osArch}.
+     */
+    public static final byte MACHINE_INFO_EXTENSION_MARKER = 0x01;
+    public static final int MAX_HOST_NAME_LEN = 80;
+    public static final int MAX_OS_NAME_LEN = 80;
+    public static final int MAX_OS_ARCH_LEN = 32;
+
     private static final Map<String, String> KNOWN_STEAM_APPS = new HashMap<>();
 
     static {
@@ -51,15 +68,50 @@ public class ConServerSoftware extends DefaultConnection {
         public final String software;
         public final String version;
         public final String modLoader;
+        public final String hostName;
+        public final String osName;
+        public final String osArch;
 
         public ServerSoftwareInfo(String software, String version, String modLoader) {
+            this(software, version, modLoader, "", "", "");
+        }
+
+        public ServerSoftwareInfo(String software,
+                                  String version,
+                                  String modLoader,
+                                  String hostName,
+                                  String osName,
+                                  String osArch) {
             this.software = software == null ? "" : software.trim();
             this.version = version == null ? "" : version.trim();
             this.modLoader = modLoader == null ? "" : modLoader.trim();
+            this.hostName = sanitizeMachineField(hostName, MAX_HOST_NAME_LEN);
+            this.osName = sanitizeMachineField(osName, MAX_OS_NAME_LEN);
+            this.osArch = sanitizeMachineField(osArch, MAX_OS_ARCH_LEN);
+        }
+
+        public boolean hasMachineInfo() {
+            return !hostName.isEmpty() || !osName.isEmpty() || !osArch.isEmpty();
         }
 
         public boolean isEmpty() {
-            return software.isEmpty() && version.isEmpty() && modLoader.isEmpty();
+            return software.isEmpty() && version.isEmpty() && modLoader.isEmpty() && !hasMachineInfo();
+        }
+
+        public ServerSoftwareInfo withMachineInfo(String hostName, String osName, String osArch) {
+            return new ServerSoftwareInfo(this.software, this.version, this.modLoader, hostName, osName, osArch);
+        }
+    }
+
+    public static final class MachineIdentity {
+        public final String hostName;
+        public final String osName;
+        public final String osArch;
+
+        public MachineIdentity(String hostName, String osName, String osArch) {
+            this.hostName = sanitizeMachineField(hostName, MAX_HOST_NAME_LEN);
+            this.osName = sanitizeMachineField(osName, MAX_OS_NAME_LEN);
+            this.osArch = sanitizeMachineField(osArch, MAX_OS_ARCH_LEN);
         }
     }
 
@@ -72,7 +124,7 @@ public class ConServerSoftware extends DefaultConnection {
     }
 
     /**
-     * Detects and sends local server software metadata asynchronously.
+     * Detects and sends local server software & device identity metadata asynchronously.
      * Failures (e.g. older AutoPlug-Web that does not support conType 10 yet) are logged at debug level only.
      */
     public static void sendAsyncQuietly() {
@@ -81,12 +133,15 @@ public class ConServerSoftware extends DefaultConnection {
         }
         DefaultConnection.exec.submit(() -> {
             try {
-                boolean enabled;
+                boolean sendPublic;
+                boolean sendPrivate;
                 synchronized (DefaultConnection.CONFIG_IO_LOCK) {
-                    enabled = new WebConfig().send_public_details.asBoolean();
+                    WebConfig wc = new WebConfig();
+                    sendPublic = wc.send_public_details.asBoolean();
+                    sendPrivate = wc.send_private_details.asBoolean();
                 }
-                if (!enabled) return;
-                ServerSoftwareInfo detected = detectLocal();
+                if (!sendPublic && !sendPrivate) return;
+                ServerSoftwareInfo detected = detectLocal(sendPublic);
                 if (detected.isEmpty()) return;
                 new ConServerSoftware(detected).open();
             } catch (Exception e) {
@@ -105,7 +160,7 @@ public class ConServerSoftware extends DefaultConnection {
         try {
             ByteBuf out = channel.alloc().buffer();
             serializePayload(out, info);
-            channel.writeAndFlush(out).await(10, TimeUnit.SECONDS);
+            channel.writeAndFlush(out).addListener(ChannelFutureListener.CLOSE_ON_FAILURE).await(10, TimeUnit.SECONDS);
             return true;
         } finally {
             close();
@@ -121,9 +176,23 @@ public class ConServerSoftware extends DefaultConnection {
         NettyUtils.writeUTF(out, info != null ? info.software : "");
         NettyUtils.writeUTF(out, info != null ? info.version : "");
         NettyUtils.writeUTF(out, info != null ? info.modLoader : "");
+        if (info != null && info.hasMachineInfo()) {
+            out.writeByte(MACHINE_INFO_EXTENSION_MARKER);
+            NettyUtils.writeUTF(out, info.hostName);
+            NettyUtils.writeUTF(out, info.osName);
+            NettyUtils.writeUTF(out, info.osArch);
+        }
     }
 
     public static ServerSoftwareInfo detectLocal() {
+        return detectLocal(true);
+    }
+
+    public static ServerSoftwareInfo detectLocal(boolean includeSoftwareDetails) {
+        MachineIdentity machine = detectLocalMachineIdentity();
+        if (!includeSoftwareDetails) {
+            return new ServerSoftwareInfo("", "", "", machine.hostName, machine.osName, machine.osArch);
+        }
         String updaterSoftware = null;
         String updaterVersion = null;
         boolean serverUpdaterEnabled = false;
@@ -161,8 +230,167 @@ public class ConServerSoftware extends DefaultConnection {
             AL.debug(ConServerSoftware.class, "Unable to inspect server jar version: " + e.getMessage());
         }
 
-        return detect(updaterSoftware, serverUpdaterEnabled, updaterVersion, generalVersion,
+        ServerSoftwareInfo sw = detect(updaterSoftware, serverUpdaterEnabled, updaterVersion, generalVersion,
                 targetSoftware, startCommand, installedJarVersion, GD.WORKING_DIR);
+        return sw.withMachineInfo(machine.hostName, machine.osName, machine.osArch);
+    }
+
+    /**
+     * Detects the local machine's PC hostname, friendly OS name (including Linux distro from
+     * {@code /etc/os-release} when present), and normalized CPU architecture.
+     * Safe to invoke off Netty's EventLoop.
+     */
+    public static MachineIdentity detectLocalMachineIdentity() {
+        String envComputer = safeGetenv("COMPUTERNAME");
+        String envHost = safeGetenv("HOSTNAME");
+        String inetHost = "";
+        if (isWeakHostName(envComputer) && isWeakHostName(envHost)) {
+            try {
+                inetHost = InetAddress.getLocalHost().getHostName();
+            } catch (Exception ignored) {
+                inetHost = "";
+            }
+        }
+        return detectMachineIdentity(
+                envComputer,
+                envHost,
+                inetHost,
+                System.getProperty("os.name"),
+                System.getProperty("os.version"),
+                System.getProperty("os.arch"),
+                new File("/etc/hostname"),
+                new File("/etc/os-release"));
+    }
+
+    public static MachineIdentity detectMachineIdentity(String envComputerName,
+                                                        String envHostname,
+                                                        String inetHostName,
+                                                        String osNameProp,
+                                                        String osVersionProp,
+                                                        String osArchProp,
+                                                        File etcHostnameFile,
+                                                        File etcOsReleaseFile) {
+        String host = pickBestHostName(envComputerName, envHostname, readFirstLineQuietly(etcHostnameFile), inetHostName);
+        String os = detectFriendlyOsName(osNameProp, osVersionProp, etcOsReleaseFile);
+        String arch = normalizeArch(osArchProp);
+        return new MachineIdentity(host, os, arch);
+    }
+
+    private static String pickBestHostName(String... candidates) {
+        String fallback = "";
+        if (candidates == null) return "";
+        for (String c : candidates) {
+            String clean = sanitizeMachineField(c, MAX_HOST_NAME_LEN);
+            if (clean.isEmpty()) continue;
+            if (!isWeakHostName(clean)) {
+                return clean;
+            }
+            if (fallback.isEmpty()) {
+                fallback = clean;
+            }
+        }
+        return fallback;
+    }
+
+    private static boolean isWeakHostName(String raw) {
+        String s = trimToEmpty(raw).toLowerCase(Locale.ROOT);
+        return s.isEmpty() || "localhost".equals(s) || "localhost.localdomain".equals(s)
+                || "127.0.0.1".equals(s) || "::1".equals(s) || "unknown".equals(s);
+    }
+
+    private static String detectFriendlyOsName(String osNameProp, String osVersionProp, File etcOsReleaseFile) {
+        String rawName = sanitizeMachineField(osNameProp, MAX_OS_NAME_LEN);
+        String rawVer = sanitizeMachineField(osVersionProp, 32);
+        String lower = rawName.toLowerCase(Locale.ROOT);
+
+        if (lower.contains("linux")) {
+            String pretty = readOsReleasePrettyName(etcOsReleaseFile);
+            if (!pretty.isEmpty()) {
+                return sanitizeMachineField(pretty, MAX_OS_NAME_LEN);
+            }
+            return rawName.isEmpty() ? "Linux" : rawName;
+        }
+        if (lower.contains("mac os x") || lower.equals("darwin")) {
+            return rawVer.isEmpty() ? "macOS" : sanitizeMachineField("macOS " + rawVer, MAX_OS_NAME_LEN);
+        }
+        if (lower.contains("windows")) {
+            return rawName;
+        }
+        if (!rawName.isEmpty() && !rawVer.isEmpty() && !lower.contains(rawVer.toLowerCase(Locale.ROOT))) {
+            return sanitizeMachineField(rawName + " " + rawVer, MAX_OS_NAME_LEN);
+        }
+        return rawName;
+    }
+
+    private static String normalizeArch(String rawArch) {
+        String clean = sanitizeMachineField(rawArch, MAX_OS_ARCH_LEN).toLowerCase(Locale.ROOT);
+        if ("amd64".equals(clean) || "x86_64".equals(clean) || "x64".equals(clean)) return "x86_64";
+        if ("aarch64".equals(clean) || "arm64".equals(clean)) return "arm64";
+        if ("x86".equals(clean) || "i386".equals(clean) || "i686".equals(clean)) return "x86";
+        return clean;
+    }
+
+    private static String readOsReleasePrettyName(File osReleaseFile) {
+        if (osReleaseFile == null || !osReleaseFile.isFile() || !osReleaseFile.canRead()) return "";
+        String fallbackName = "";
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(new FileInputStream(osReleaseFile), StandardCharsets.UTF_8))) {
+            String line;
+            int linesRead = 0;
+            while ((line = br.readLine()) != null && linesRead++ < 64) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("PRETTY_NAME=")) {
+                    String val = stripWrappingQuotes(trimmed.substring("PRETTY_NAME=".length()).trim());
+                    if (!val.isEmpty()) return val;
+                } else if (trimmed.startsWith("NAME=") && fallbackName.isEmpty()) {
+                    fallbackName = stripWrappingQuotes(trimmed.substring("NAME=".length()).trim());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return fallbackName;
+    }
+
+    private static String readFirstLineQuietly(File file) {
+        if (file == null || !file.isFile() || !file.canRead()) return "";
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
+            String line = br.readLine();
+            return line == null ? "" : line.trim();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static String stripWrappingQuotes(String s) {
+        if (s == null) return "";
+        if (s.length() >= 2 && ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'")))) {
+            return s.substring(1, s.length() - 1).trim();
+        }
+        return s;
+    }
+
+    private static String safeGetenv(String key) {
+        try {
+            String val = System.getenv(key);
+            return val == null ? "" : val;
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    static String sanitizeMachineField(String raw, int maxLen) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || "null".equalsIgnoreCase(trimmed)) return "";
+        StringBuilder sb = new StringBuilder(Math.min(trimmed.length(), maxLen));
+        for (int i = 0; i < trimmed.length() && sb.length() < maxLen; i++) {
+            char c = trimmed.charAt(i);
+            if (!Character.isISOControl(c)) {
+                sb.append(c);
+            }
+        }
+        return sb.toString().trim();
     }
 
     public static ServerSoftwareInfo detect(String updaterSoftware,

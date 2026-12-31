@@ -23,6 +23,7 @@ https://github.com/Osiris-Team/AutoPlug-Releases
 ### Bug Fixes & Core Improvements
 
 - **Tune OS-level TCP keepalive across all Netty connections (`DefaultConnection`):** Standard OS TCP keepalive defaults wait 2 hours before probing idle sockets, allowing NAT routers and firewalls to silently drop quiet secondary channels (`ConFileManager`, `ConAutoPlugConsoleReceive`, `ConAutoPlugConsoleSend`, `ConSystemConsoleSend`, `ConSystemConsoleReceive`) after 5–15 minutes of inactivity. Added Java-9-compatible reflection-based `DefaultConnection.applyTcpKeepaliveTuning(...)` applying `TCP_KEEPIDLE = 60s`, `TCP_KEEPINTERVAL = 10s`, and `TCP_KEEPCOUNT = 3` on Java 11+ JVMs across every Netty socket with zero wire-protocol changes so NAT mappings stay alive and silent half-open drops are reaped automatically.
+- **Report local machine hostname, OS, and CPU architecture on `conType = 10` (`ConServerSoftware`):** AutoPlug-Web previously could not distinguish which PC or VPS ran each `AutoPlug-Client` instance when creating or managing servers, forcing ambiguous online/offline host labels. Extended `ConServerSoftware` with fast, non-blocking local device detection (`detectLocalMachineIdentity`, reading Windows/Linux/macOS hostname, `/etc/os-release` `PRETTY_NAME`, and normalized CPU architecture) appended behind a backwards-compatible `0x01` extension marker so older AutoPlug-Web servers remain unaffected while updated panels persist and display clear PC/OS labels even while offline.
 
 ### Security & External Surface Review
 
